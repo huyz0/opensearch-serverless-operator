@@ -18,5 +18,5 @@ using a result to make a deployment decision.
 The repository records tested versions, fixtures, failures, and the limits
 of each test. Look up your scenario there before selecting a profile.
 
-[Verification log](https://github.com/huyz0/opensearch-serverless-operator/blob/main/docs/implementation/verification.md) ·
-[Release qualification gates](https://github.com/huyz0/opensearch-serverless-operator/blob/main/docs/implementation/production.md#m10--cloud-and-release-qualification)
+[Verification log](docs/implementation/verification.md) ·
+[Release qualification gates](docs/implementation/production.md#m10--cloud-and-release-qualification)

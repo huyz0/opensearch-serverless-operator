@@ -27,7 +27,7 @@ True, False, or Unknown state. Read the latest reason separately.
 | A promotion or rollback holds | Compare both live destinations with the recorded operation. For weighted rollout, check accepted routes, frontend proxy identity and evidence age. |
 | HTTPS stops working | Check the live leaf, hostname, trust chain, and expiration. Follow the supported rotation sequence before changing active trust. |
 
-[Detailed runbook and recovery procedures](https://github.com/huyz0/opensearch-serverless-operator/blob/main/docs/implementation/day-two.md)
+[Detailed runbook and recovery procedures](../docs/implementation/day-two.md)
 
 ## Reattach the remote store
 

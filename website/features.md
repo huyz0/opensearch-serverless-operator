@@ -14,7 +14,7 @@ been exercised and which still need qualification.
 | Disruption and recovery | The operator checks serving floors and PDBs for guarded actions and records operation progress so it can recover after restart. |
 
 [Configure placement](guide/configure.md#size-and-place-each-role) ·
-[Availability design](https://github.com/huyz0/opensearch-serverless-operator/blob/main/docs/design/placement-and-recovery.md)
+[Availability design](docs/design/placement-and-recovery.md)
 
 ## Traffic and rollout
 

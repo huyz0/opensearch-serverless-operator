@@ -2,7 +2,7 @@
 
 Use this procedure with the development BlueGreen profile enabled. Start
 with a compatible, approved runtime and enough capacity for both fleets.
-The [rollout runbook](https://github.com/huyz0/opensearch-serverless-operator/blob/main/docs/implementation/development-rollout.md)
+The [rollout runbook](../docs/implementation/development-rollout.md)
 covers enabling the profile and installing the platform evidence publisher.
 
 ## Stage a candidate
@@ -49,13 +49,13 @@ selector values. Follow the runbook for a superseding operation or a partial
 cutover. Recheck both routes and confirm search can read a write acknowledged
 after the original promotion.
 
-For weighted traffic, use the [Envoy procedure](https://github.com/huyz0/opensearch-serverless-operator/blob/main/docs/implementation/development-rollout.md#enable-weighted-bluegreen-execution).
+For weighted traffic, use the [Envoy procedure](../docs/implementation/development-rollout.md#enable-weighted-bluegreen-execution).
 It uses HTTPRoute weights, per-fleet backend Services, and signed observations
 from the live frontend proxies.
 
 ## Upgrade or roll back the manager
 
-Use the [signed package procedure](https://github.com/huyz0/opensearch-serverless-operator/tree/main/config/operator-dev-secure#package-a-versioned-development-install)
+Use the [signed package procedure](../config/operator-dev-secure/README.md#package-a-versioned-development-install)
 for a manager image-only change. Verify the desired package against the
 installed package, capture a live baseline, and apply the desired manager
 manifest. Check the new lease holder and preserved Java Pod and Service

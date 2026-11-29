@@ -2,7 +2,7 @@
 
 Use `OpenSearchServerless.spec` for desired capacity and startup inputs.
 Use `OpenSearchServerlessOperation` for explicit changes such as promotion
-and supported live settings. [API design and examples](https://github.com/huyz0/opensearch-serverless-operator/blob/main/docs/design/api-and-resources.md#spec-semantics)
+and supported live settings. [API design and examples](../docs/design/api-and-resources.md#spec-semantics)
 
 ## Size and place each role
 
@@ -37,23 +37,23 @@ python tools/preview_operator_change.py capacity catalog -n operator-development
 Apply the patch after confirming eligible nodes have capacity. Use an
 immutable capacity profile when enabling dedicated placement and use
 measured allocatable resources and reservations for that node shape.
-[Capacity and fit design](https://github.com/huyz0/opensearch-serverless-operator/blob/main/docs/design/placement-and-recovery.md#dedicated-node-profiles)
+[Capacity and fit design](../docs/design/placement-and-recovery.md#dedicated-node-profiles)
 
 ## Set startup inputs
 
 - Set the heap and resource requests per role. Use the startup settings
   catalog for JVM and OpenSearch overrides and count sidecars in Pod fit.
-  [Runtime settings](https://github.com/huyz0/opensearch-serverless-operator/blob/main/docs/design/runtime-configuration.md)
+  [Runtime settings](../docs/design/runtime-configuration.md)
 - Select the existing exclusive bucket through `spec.storage.repositoryRef`.
   The configuration includes the bucket and region. Compatible endpoints
   may also require `endpoint` and `pathStyleAccess`.
-  [Repository configuration](https://github.com/huyz0/opensearch-serverless-operator/blob/main/docs/design/api-and-resources.md#primary-s3-remote-store)
+  [Repository configuration](../docs/design/api-and-resources.md#primary-s3-remote-store)
 - Use the secure profile's immutable Secret references for HTTP TLS and
   bootstrap authentication. Use the rotation runbook before replacing a
-  leaf or CA. [Certificate and trust procedures](https://github.com/huyz0/opensearch-serverless-operator/blob/main/docs/implementation/development-rollout.md#roll-over-the-http-ca)
+  leaf or CA. [Certificate and trust procedures](../docs/implementation/development-rollout.md#roll-over-the-http-ca)
 - For OCI plugins, supply an approved digest, the roles that use it, and
   any required pull credential reference. Verify the exact Java build and
-  plugin combination. [OCI plugin contract](https://github.com/huyz0/opensearch-serverless-operator/blob/main/docs/design/oci-plugins.md)
+  plugin combination. [OCI plugin contract](../docs/design/oci-plugins.md)
 
 ## Look up live field descriptions
 

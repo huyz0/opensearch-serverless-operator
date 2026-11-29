@@ -3,9 +3,21 @@ site_description: Deploy and operate the Java OpenSearch Serverless runtime on K
 site_url: https://huyz0.github.io/opensearch-serverless-operator/
 repo_url: https://github.com/huyz0/opensearch-serverless-operator
 repo_name: huyz0/opensearch-serverless-operator
-edit_uri: edit/main/website/
+edit_uri: ''
 docs_dir: website
 site_dir: site
+hooks:
+  - tools/docs_site.py
+watch:
+  - docs
+  - config
+  - runtime
+  - skills
+not_in_nav: |
+  /docs/
+  /config/
+  /runtime/
+  /skills/
 theme:
   name: material
   font: false
@@ -26,7 +38,6 @@ theme:
     - navigation.tabs
     - navigation.sections
     - navigation.top
-    - content.action.edit
     - content.code.copy
     - search.highlight
     - search.suggest
@@ -64,3 +75,10 @@ nav:
       - Promote and roll back: guide/rollouts.md
       - Diagnose and recover: guide/operations.md
   - Support: support.md
+  - Reference:
+      - Design: docs/design/README.md
+      - Implementation plan: docs/implementation/README.md
+      - Research: docs/research/README.md
+      - Development install: config/operator-dev/README.md
+      - Secure development install: config/operator-dev-secure/README.md
+      - Java runtime: runtime/README.md

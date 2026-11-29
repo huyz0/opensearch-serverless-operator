@@ -27,7 +27,9 @@ python -m mkdocs build --strict
 python -m mkdocs serve
 ```
 
-Edit the Markdown in `website/`. The documentation workflow validates site
-changes on pull requests and deploys `main` through GitHub Pages.
+Edit the overview and guides in `website/`. The site also renders the
+repository documentation and install READMEs directly from their source
+paths. The documentation workflow validates pull requests and deploys
+`main` through GitHub Pages.
 
 Licensed under the [Apache License, Version 2.0](LICENSE).

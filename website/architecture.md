@@ -55,4 +55,4 @@ observations before advancing. The platform still owns the frontend and the
 client-facing hostnames.
 
 [Rollout procedure](guide/rollouts.md) ·
-[Full architecture and design](https://github.com/huyz0/opensearch-serverless-operator/tree/main/docs/design)
+[Full architecture and design](docs/design/README.md)

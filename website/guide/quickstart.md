@@ -14,13 +14,13 @@ Service, and retrieve the document through the search Service.
   Pods, its credentials, a CA and a way to issue a leaf, and an in-cluster
   client with `curl`.
 
-[Build and import the manager](https://github.com/huyz0/opensearch-serverless-operator/tree/main/config/operator-dev#install-the-development-operator) ·
-[Build the Java runtime with Basic Auth](https://github.com/huyz0/opensearch-serverless-operator/tree/main/runtime#java-entrypoint)
+[Build and import the manager](../config/operator-dev/README.md#install-the-development-operator) ·
+[Build the Java runtime with Basic Auth](../runtime/README.md#java-entrypoint)
 
 ## Install the manager and configure the instance
 
 Run repository commands from the checkout root. In the [secure install
-procedure](https://github.com/huyz0/opensearch-serverless-operator/tree/main/config/operator-dev-secure),
+procedure](../config/operator-dev-secure/README.md),
 follow **Install the manager** for the local overlay or **Package a
 versioned development install** for the digest-pinned package. Confirm that
 the manager Deployment is available in `operator-development` before
@@ -31,7 +31,7 @@ to `catalog.yaml`. Set the Java image, bucket, region, and actual zone for
 both role pools. Add `endpoint` and `pathStyleAccess` to the repository
 ConfigMap when required by your object store.
 
-Follow the [credential and certificate procedure](https://github.com/huyz0/opensearch-serverless-operator/tree/main/config/operator-dev-secure#supply-the-repository-credentials-and-certificate).
+Follow the [credential and certificate procedure](../config/operator-dev-secure/README.md#supply-the-repository-credentials-and-certificate).
 Create the immutable `runtime-s3` Secret with the S3 keystore and matching
 bootstrap password. Dry-run and apply the instance to obtain its UID,
 then use the UID to calculate the Pod DNS suffix for the HTTPS certificate.
@@ -79,4 +79,4 @@ contains `probe` with the expected message. An anonymous request to the
 same protected endpoint should return HTTP 401.
 
 [Configure capacity](configure.md) ·
-[Full first-instance guide](https://github.com/huyz0/opensearch-serverless-operator/blob/main/docs/implementation/first-instance.md)
+[Full first-instance guide](../docs/implementation/first-instance.md)
