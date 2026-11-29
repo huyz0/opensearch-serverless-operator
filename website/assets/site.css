@@ -1,0 +1,11 @@
+.md-typeset .md-button {
+  margin: .2rem .35rem .2rem 0;
+}
+
+.md-typeset .grid.cards > ul > li {
+  border-radius: .35rem;
+}
+
+.md-typeset .mermaid {
+  overflow-x: auto;
+}

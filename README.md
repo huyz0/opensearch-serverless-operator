@@ -1,5 +1,8 @@
 # OpenSearch Serverless Operator
 
+Read the [project documentation](https://huyz0.github.io/opensearch-serverless-operator/)
+for the overview, feature scope, architecture, and user guide.
+
 Follow [Deploy and change your first instance](docs/implementation/first-instance.md)
 to verify the two routes, preview per-AZ capacity changes, and inspect
 blue/green promotion and rollback.
@@ -15,5 +18,16 @@ Start with the [high-level architecture](docs/design/README.md), then follow the
 The [implementation plan](docs/implementation/README.md) defines milestones, task dependencies and acceptance evidence. The [software design description](docs/implementation/sdd.md) records the implementation boundaries.
 
 The `pkg/podlifecycle` package provides workload-neutral Pod lifecycle types and operations.
+
+## Preview the documentation site
+
+```sh
+python -m pip install -r requirements-docs.txt
+python -m mkdocs build --strict
+python -m mkdocs serve
+```
+
+Edit the Markdown in `website/`. The documentation workflow validates site
+changes on pull requests and deploys `main` through GitHub Pages.
 
 Licensed under the [Apache License, Version 2.0](LICENSE).

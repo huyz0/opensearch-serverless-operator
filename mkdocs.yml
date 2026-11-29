@@ -1,0 +1,66 @@
+site_name: OpenSearch Serverless Operator
+site_description: Deploy and operate the Java OpenSearch Serverless runtime on Kubernetes.
+site_url: https://huyz0.github.io/opensearch-serverless-operator/
+repo_url: https://github.com/huyz0/opensearch-serverless-operator
+repo_name: huyz0/opensearch-serverless-operator
+edit_uri: edit/main/website/
+docs_dir: website
+site_dir: site
+theme:
+  name: material
+  font: false
+  palette:
+    - scheme: default
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - scheme: slate
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - content.action.edit
+    - content.code.copy
+    - search.highlight
+    - search.suggest
+  icon:
+    logo: material/layers-triple
+    repo: fontawesome/brands/github
+plugins:
+  - search
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - toc:
+      permalink: true
+validation:
+  links:
+    anchors: warn
+    unrecognized_links: warn
+extra_css:
+  - assets/site.css
+nav:
+  - Overview: index.md
+  - Features: features.md
+  - Architecture: architecture.md
+  - User guide:
+      - Secure Kind quickstart: guide/quickstart.md
+      - Configure an instance: guide/configure.md
+      - Promote and roll back: guide/rollouts.md
+      - Diagnose and recover: guide/operations.md
+  - Support: support.md

@@ -37,3 +37,4 @@ __pycache__/
 /tools/*.exe
 /tools/*.log
 /tools/*.tar.gz
+/site/
