@@ -18,6 +18,7 @@ not_in_nav: |
   /config/
   /runtime/
   /skills/
+  /examples/
 theme:
   name: material
   font: false

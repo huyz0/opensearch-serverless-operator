@@ -23,7 +23,8 @@ kubectl -n operator-development get opensearchserverless catalog \
 
 ## Promote and verify
 
-Copy the [promotion example](https://github.com/huyz0/opensearch-serverless-operator/blob/main/config/contracts/fixtures/operation-promote.yaml).
+Open the [promotion example](../config/contracts/fixtures/operation-promote.yaml)
+and use the copy button to copy the YAML.
 Use the live instance UID, the candidate name in `targetFleet`, and the
 current serving values in `expectedServingFleetByRole`. The role keys
 are `search` and `ingest`. Apply the manifest and publish the required

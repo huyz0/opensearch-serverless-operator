@@ -5,7 +5,7 @@ on:
     paths:
       - 'website/**'
       - 'docs/**'
-      - 'config/**/README.md'
+      - 'config/**'
       - 'runtime/README.md'
       - 'skills/opensearch-operator-dev/SKILL.md'
       - 'tools/docs_site.py'
@@ -17,7 +17,7 @@ on:
     paths:
       - 'website/**'
       - 'docs/**'
-      - 'config/**/README.md'
+      - 'config/**'
       - 'runtime/README.md'
       - 'skills/opensearch-operator-dev/SKILL.md'
       - 'tools/docs_site.py'

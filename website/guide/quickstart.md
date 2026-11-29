@@ -26,9 +26,10 @@ versioned development install** for the digest-pinned package. Confirm that
 the manager Deployment is available in `operator-development` before
 continuing.
 
-Copy the [secure instance manifest](https://github.com/huyz0/opensearch-serverless-operator/blob/main/config/operator-dev-secure/instance.example.yaml)
-to `catalog.yaml`. Set the Java image, bucket, region, and actual zone for
-both role pools. Add `endpoint` and `pathStyleAccess` to the repository
+Open the [secure instance manifest](../config/operator-dev-secure/instance.example.yaml)
+and use the copy button to save it as `catalog.yaml`. Set the Java image,
+bucket, region, and actual zone for both role pools. Add `endpoint` and
+`pathStyleAccess` to the repository
 ConfigMap when required by your object store.
 
 Follow the [credential and certificate procedure](../config/operator-dev-secure/README.md#supply-the-repository-credentials-and-certificate).
