@@ -276,7 +276,12 @@ func validateAdmittedRuntime(desired, observed *corev1.Pod) (*corev1.Container, 
 	}
 	want := desired.Spec.Containers[0]
 	if actual == nil || actual.Image != want.Image || !slices.Equal(actual.Command, want.Command) || !slices.Equal(actual.Args, want.Args) || !reflect.DeepEqual(actual.Env, want.Env) || len(actual.EnvFrom) != 0 || actual.ReadinessProbe == nil || want.ReadinessProbe == nil || !reflect.DeepEqual(actual.ReadinessProbe, want.ReadinessProbe) {
-		return nil, fmt.Errorf("Java launch or readiness configuration changed")
+		return nil, fmt.Errorf("runtime launch or readiness configuration changed")
+	}
+	if slices.Equal(want.Command, []string{rustBinary}) &&
+		(!reflect.DeepEqual(observed.Spec.TerminationGracePeriodSeconds, desired.Spec.TerminationGracePeriodSeconds) ||
+			!reflect.DeepEqual(actual.Lifecycle, want.Lifecycle)) {
+		return nil, fmt.Errorf("Rust termination configuration changed")
 	}
 	if actual.RestartPolicy != nil || podRestartPolicy(desired) != podRestartPolicy(observed) {
 		return nil, fmt.Errorf("requested OpenSearch restart policy changed")
@@ -425,6 +430,14 @@ func validateAdmittedRuntimeVolumes(desired, observed *corev1.Pod, actual *corev
 	want := desired.Spec.Containers[0]
 	if err := validateAdmittedRuntimeData(want, observed, actual); err != nil {
 		return err
+	}
+	if slices.Equal(want.Command, []string{rustBinary}) {
+		for _, e := range want.Env {
+			if e.Name == "OSS_S3_SECRET_KEY" && e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
+				return validateRustPodCredentialAccess(observed, e.ValueFrom.SecretKeyRef.Name)
+			}
+		}
+		return fmt.Errorf("Rust S3 credential reference is missing")
 	}
 	if desired.Annotations[keystoreUIDAnnotation] != "" {
 		if err := validateKeystoreMount(desired, observed, actual); err != nil {

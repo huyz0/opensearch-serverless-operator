@@ -1,3 +1,7 @@
+> New isolated development installs start with the [Rust instance example](instance.example.yaml)
+> and the [dual-runtime guide](../../docs/implementation/rust-runtime.md).
+> The Java procedure below still works; the secure Java install is unchanged.
+
 # Install the development operator
 
 For HTTPS with startup Basic Auth, start with the
@@ -45,7 +49,7 @@ OpenSearch keystore under the key `opensearch.keystore`. The bucket and
 credentials remain platform-owned. [Java runtime build](../../runtime/README.md)
 · [S3 repository configuration](../../docs/design/api-and-resources.md#primary-s3-remote-store)
 
-Copy `instance.example.yaml` and fill in the Java image digest, bucket and
+Copy `instance.java.example.yaml` and fill in the Java image digest, bucket and
 region. Set both zone names to match the nodes' `topology.kubernetes.io/zone`
 label. For an S3-compatible gateway, add the repository's `endpoint` and
 `pathStyleAccess` values. Apply the filled-in manifest. The operator creates

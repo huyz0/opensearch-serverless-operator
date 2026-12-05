@@ -42,12 +42,13 @@ type Storage struct {
 	Credentials     *StorageCredentials `json:"credentials,omitempty"`
 }
 
-// StorageCredentials selects a workload identity or an existing keystore.
-// +kubebuilder:validation:XValidation:rule="(oldSelf.hasValue() && self == oldSelf.value()) || (self.type == 'WorkloadIdentity' ? has(self.awsRoleArn) && size(self.awsRoleArn) > 0 && !has(self.keystoreSecretRef) : has(self.keystoreSecretRef) && (!has(self.awsRoleArn) || size(self.awsRoleArn) == 0))",optionalOldSelf=true,message="select an AWS role ARN for WorkloadIdentity or a Secret reference for Keystore"
+// StorageCredentials selects a Java workload identity/keystore or a Rust S3 Secret.
+// +kubebuilder:validation:XValidation:rule="(oldSelf.hasValue() && self == oldSelf.value()) || (self.type == 'WorkloadIdentity' ? has(self.awsRoleArn) && size(self.awsRoleArn) > 0 && !has(self.keystoreSecretRef) && !has(self.s3SecretRef) : self.type == 'S3Secret' ? has(self.s3SecretRef) && !has(self.keystoreSecretRef) && !has(self.awsRoleArn) : has(self.keystoreSecretRef) && !has(self.s3SecretRef) && (!has(self.awsRoleArn) || size(self.awsRoleArn) == 0))",optionalOldSelf=true,message="select exactly the credential inputs for the storage credential type"
 type StorageCredentials struct {
-	// +kubebuilder:validation:Enum=Keystore;WorkloadIdentity
+	// +kubebuilder:validation:Enum=Keystore;WorkloadIdentity;S3Secret
 	Type              string          `json:"type"`
 	KeystoreSecretRef *LocalReference `json:"keystoreSecretRef,omitempty"`
+	S3SecretRef       *LocalReference `json:"s3SecretRef,omitempty"`
 	// +kubebuilder:validation:MaxLength=512
 	// +kubebuilder:validation:Pattern=`^arn:[a-z0-9-]+:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$`
 	AWSRoleARN string `json:"awsRoleArn,omitempty"`
@@ -282,15 +283,21 @@ type FleetCandidate struct {
 	RuntimeOverride *FleetRuntime `json:"runtimeOverride,omitempty"`
 }
 
-// OpenSearchServerlessSpec configures the Java runtime, its primary store,
+const RuntimeRust = "Rust"
+
+// OpenSearchServerlessSpec configures the selected runtime, its primary store,
 // and the workload pools associated with this instance.
 // +kubebuilder:validation:XValidation:rule="!has(self.rollout) || !has(self.rollout.candidate) || !has(self.rollout.candidate.peerTLS) || (has(self.tls) && has(self.tls.transport) && has(self.rollout.rollbackWindow) && size(self.rollout.rollbackWindow) > 0 && size(self.rollout.candidate.peerTLS.certificateRef.name) > 0 && size(self.rollout.candidate.peerTLS.trustBundleRef.name) > 0 && size(self.rollout.candidate.peerTLS.trustBundleRef.key) > 0)",message="candidate peer TLS requires transport TLS, source references and a finite rollback window"
 // +kubebuilder:validation:XValidation:rule="!has(self.rollout) || !has(self.rollout.candidate) || !has(self.rollout.candidate.httpRenewFromIssuer) || !self.rollout.candidate.httpRenewFromIssuer || (has(self.tls) && has(self.tls.http) && self.tls.http.source == 'CertManager' && has(self.rollout.rollbackWindow) && size(self.rollout.rollbackWindow) > 0 && !has(self.rollout.candidate.httpCertificateRef))",message="HTTP issuer renewal requires cert-manager HTTP TLS, a finite rollback window and no explicit leaf Secret"
 // +kubebuilder:validation:XValidation:rule="!has(self.rollout) || !has(self.rollout.candidate) || !has(self.rollout.candidate.pluginOverride) || (self.rollout.strategy == 'BlueGreen' && has(self.rollout.rollbackWindow) && size(self.rollout.rollbackWindow) > 0)",message="candidate plugin override requires blue/green and a finite rollback window"
 // +kubebuilder:validation:XValidation:rule="!has(self.rollout) || !has(self.rollout.candidate) || !has(self.rollout.candidate.runtimeOverride) || (self.rollout.strategy == 'BlueGreen' && has(self.rollout.rollbackWindow) && size(self.rollout.rollbackWindow) > 0)",message="candidate runtime override requires blue/green and a finite rollback window"
 // +kubebuilder:validation:XValidation:rule="(oldSelf.hasValue() && self.pools == oldSelf.value().pools) || (size(self.pools) == (('search' in self.pools ? 1 : 0) + ('ingest' in self.pools ? 1 : 0)) && (!('ingest' in self.pools) || ((!has(self.pools['ingest'].warmOnJoin) || !self.pools['ingest'].warmOnJoin) && !has(self.pools['ingest'].warmReadiness) && !has(self.pools['ingest'].coldStartPolicy))))",optionalOldSelf=true,message="pools support only search and ingest, and warm readiness belongs to search"
+// +kubebuilder:validation:XValidation:rule="(has(self.runtimeEngine) ? self.runtimeEngine == 'Rust' : has(self.storage.credentials) && self.storage.credentials.type == 'S3Secret') == (has(oldSelf.runtimeEngine) ? oldSelf.runtimeEngine == 'Rust' : has(oldSelf.storage.credentials) && oldSelf.storage.credentials.type == 'S3Secret')",message="runtime engine cannot change on an existing instance"
 type OpenSearchServerlessSpec struct {
-	// Image is the Java runtime image pinned by SHA-256 digest.
+	// RuntimeEngine selects the engine explicitly. With no value, S3Secret selects Rust and legacy storage profiles retain Java.
+	// +kubebuilder:validation:Enum=Java;Rust
+	RuntimeEngine string `json:"runtimeEngine,omitempty"`
+	// Image is the selected runtime image pinned by SHA-256 digest.
 	// +kubebuilder:validation:Pattern=`^.+@sha256:[a-f0-9]{64}$`
 	Image string `json:"image"`
 	// +kubebuilder:validation:MinLength=1

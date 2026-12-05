@@ -38,3 +38,5 @@ __pycache__/
 /tools/*.log
 /tools/*.tar.gz
 /site/
+
+/runtime/staged-rust/

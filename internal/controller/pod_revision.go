@@ -28,6 +28,12 @@ type templateRevisions struct {
 }
 
 func hashPodTemplate(spec v1alpha1.OpenSearchServerlessSpec, domain string) (string, error) {
+	// Explicit Java and the historical omitted default hash identically.
+	if spec.Engine() == v1alpha1.RuntimeRust {
+		spec.RuntimeEngine = v1alpha1.RuntimeRust
+	} else if spec.RuntimeEngine == "Java" {
+		spec.RuntimeEngine = ""
+	}
 	encoded, err := json.Marshal(spec)
 	if err != nil {
 		return "", err

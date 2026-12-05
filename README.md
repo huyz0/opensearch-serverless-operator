@@ -7,6 +7,9 @@ Follow [Deploy and change your first instance](docs/implementation/first-instanc
 to verify the two routes, preview per-AZ capacity changes, and inspect
 blue/green promotion and rollback.
 
+For a new isolated development instance, start with the [Rust runtime guide](docs/implementation/rust-runtime.md).
+Existing Java instances keep their runtime; the secure Java path remains available.
+
 Build and run the current implementation with the
 [HTTPS and Basic Auth development install](config/operator-dev-secure/README.md).
 The [plain HTTP development install](config/operator-dev/README.md) is
