@@ -1,6 +1,6 @@
 # Software design description
 
-The operator reconciles Java OpenSearch Serverless fleets in Kubernetes. The current Java source baseline is `e71d42331a3ec82ec01109a5bb42d6a9a9162a5c`. The detailed design chapters own the behavior. This document records the architecture and acceptance boundaries agents must preserve when translating that design into Go types, controller code and tests. [Architecture and design index](../design/README.md) · [Implementation plan](README.md)
+The operator reconciles pinned Java OpenSearch Serverless fleets and an isolated [Rust development profile](rust-runtime.md) in Kubernetes. The current Java source baseline is `e71d42331a3ec82ec01109a5bb42d6a9a9162a5c`. The detailed design chapters own the behavior. This document records the architecture and acceptance boundaries agents must preserve when translating that design into Go types, controller code and tests. [Architecture and design index](../design/README.md) · [Implementation plan](README.md)
 
 ## Responsibilities and dependency boundaries
 
@@ -9,7 +9,7 @@ The operator reconciles Java OpenSearch Serverless fleets in Kubernetes. The cur
 | `api/v1alpha1` | Versioned instance and operation input and status. Generated OpenAPI, structural field validation and conversion when versioning requires it. | Kubernetes API types. [Draft API contracts](../../config/contracts/README.md) | M01.02, M01.03 |
 | `pkg/podlifecycle` | Deterministic plan from snapshot, group identity and budgets, plus guarded Kubernetes actions. | Workload-neutral value types and Kubernetes APIs at execution. | M02.01–M02.05 |
 | Operator reconciliation | Resolve inputs, maintain instance-owner identity, persist intent, observe work, claim operations and choose a bounded effect. | API, lifecycle, Java, placement, serving and security adapters. | M04.01–M04.05 |
-| Java runtime adapter | Pinned args and settings, process-local eligibility and application observations, supported admin operations. | Real shell endpoints, metrics and startup packaging. | M03.01–M03.05 |
+| Runtime adapters | Java keeps its pinned args, process-local evidence and supported admin operations. Rust uses native per-role startup, readiness and drain for isolated development. | Runtime-specific endpoints and image contracts. | M03.01–M03.05; Rust development profile |
 | Placement adapter | Shared or dedicated placement, qualified role/AZ profiles, admitted Pod fit and pending budget. | Kubernetes scheduling, namespaced platform inputs and optional provider observations. | M05.01–M05.05 |
 | Traffic and revision adapter | Stable role Services, per-role conditional switches, preview/rollback retention, endpoint and route observation. | Kubernetes, chosen edge integration and Java capabilities. | M07.01–M07.06 |
 | Security and runtime inputs | Source validation, immutable inputs, checked TLS, credentials and OCI plugin delivery, separate hot security revisions. | Approved sources, qualified Java provider or gateway, OCI registry. | M08.01–M09.04 |

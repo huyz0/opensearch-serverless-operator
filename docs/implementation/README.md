@@ -2,6 +2,10 @@
 
 Build and qualify a Kubernetes operator for the pinned Java serverless shell. The implementation starts with a direct-Pod vertical slice and grows to cloud-qualified releases. Each task has an observable result. Implementers start with one task ID, read its owning design and required evidence, and keep the change reviewable on its own. The verification log records which development checks have passed. The milestone tables define the remaining release gates.
 
+The [Rust development runtime](rust-runtime.md) is the default for new isolated
+development installs. It does not change the pinned Java production qualification
+plan or authorize an in-place engine migration.
+
 ## Milestones
 
 | Milestone | Goal | Exit evidence |

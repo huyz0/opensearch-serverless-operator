@@ -36,7 +36,7 @@ func main() {
 	var developmentBasicAuthOperations bool
 	var developmentPluginInstallerImage, developmentPluginRuntimeImage, developmentPluginPolicy string
 	var developmentS3WebIdentityImage string
-	var developmentRuntimeSettingsImage string
+	var developmentRuntimeSettingsImage, developmentRustImage string
 	var rolloutInstance, rolloutSearchURL, rolloutIngestURL, rolloutKey, rolloutRouteCA string
 	var rolloutSearchAuthSecret, rolloutIngestAuthSecret string
 	var rolloutSearchHTTPRoute, rolloutIngestHTTPRoute string
@@ -69,6 +69,7 @@ func main() {
 	flag.DurationVar(&developmentPendingTimeout, "development-pending-timeout", 10*time.Minute, "Maximum unbound time before holding and withdrawing a development Pod")
 	flag.StringVar(&developmentServiceProbeImage, "development-service-probe-image", "", "Exact digest-pinned runtime image for unauthenticated development Service samples")
 	flag.StringVar(&developmentWarmupImage, "development-warmup-image", "", "Exact digest-pinned image qualified for the development warm-up observation contract")
+	flag.StringVar(&developmentRustImage, "development-rust-image", "", "Approved digest-pinned oss-node image for isolated Rust instances")
 	flag.StringVar(&developmentRuntimeSettingsImage, "development-runtime-settings-image", "", "Exact digest-pinned image qualified for the startup settings catalog")
 	flag.StringVar(&developmentS3WebIdentityImage, "development-s3-web-identity-image", "", "Exact digest-pinned image qualified for the development S3 web identity contract")
 	flag.StringVar(&developmentSettingsImage, "development-settings-image", "", "Exact digest-pinned image qualified for development cluster settings writes")
@@ -185,7 +186,7 @@ func main() {
 		ctrl.Log.Error(err, "create Kubernetes client")
 		os.Exit(1)
 	}
-	instanceReconciler := &controller.InstanceReconciler{Client: manager.GetClient(), Core: core.CoreV1(), Policy: core.PolicyV1(), Discovery: core.DiscoveryV1(), DevelopmentObserveEndpoints: developmentObserveEndpoints, DevelopmentServiceProbeImage: developmentServiceProbeImage, DevelopmentGatedPods: developmentGatedPods, DevelopmentReleaseGates: developmentReleaseGates, DevelopmentPendingTimeout: developmentPendingTimeout, DevelopmentReleaseWindow: developmentReleaseWindow, DevelopmentReleaseLimit: developmentReleaseLimit, DevelopmentWarmupImage: developmentWarmupImage, DevelopmentS3WebIdentityImage: developmentS3WebIdentityImage, DevelopmentPeerDNSImage: developmentPeerDNSImage, DevelopmentPeerTLSImage: developmentPeerTLSImage, DevelopmentClusterDomain: developmentClusterDomain, DevelopmentPluginInstallerImage: developmentPluginInstallerImage, DevelopmentPluginRuntimeImage: developmentPluginRuntimeImage, DevelopmentPluginPolicy: developmentPluginPolicy}
+	instanceReconciler := &controller.InstanceReconciler{Client: manager.GetClient(), Core: core.CoreV1(), Policy: core.PolicyV1(), Discovery: core.DiscoveryV1(), DevelopmentObserveEndpoints: developmentObserveEndpoints, DevelopmentServiceProbeImage: developmentServiceProbeImage, DevelopmentGatedPods: developmentGatedPods, DevelopmentReleaseGates: developmentReleaseGates, DevelopmentPendingTimeout: developmentPendingTimeout, DevelopmentReleaseWindow: developmentReleaseWindow, DevelopmentReleaseLimit: developmentReleaseLimit, DevelopmentWarmupImage: developmentWarmupImage, DevelopmentRustImage: developmentRustImage, DevelopmentS3WebIdentityImage: developmentS3WebIdentityImage, DevelopmentPeerDNSImage: developmentPeerDNSImage, DevelopmentPeerTLSImage: developmentPeerTLSImage, DevelopmentClusterDomain: developmentClusterDomain, DevelopmentPluginInstallerImage: developmentPluginInstallerImage, DevelopmentPluginRuntimeImage: developmentPluginRuntimeImage, DevelopmentPluginPolicy: developmentPluginPolicy}
 	instanceReconciler.APIReader = manager.GetAPIReader()
 	instanceReconciler.DevelopmentHTTPTLSImage = developmentHTTPTLSImage
 	instanceReconciler.DevelopmentBasicAuthImage = developmentBasicAuthImage

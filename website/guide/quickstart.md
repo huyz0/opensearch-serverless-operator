@@ -1,4 +1,6 @@
-# Secure Kind quickstart
+# Secure Java Kind quickstart
+
+For a new isolated Rust development instance, use the [Rust guide](../docs/implementation/rust-runtime.md). This procedure qualifies the existing secure Java path.
 
 Deploy one search Pod and one index Pod, write over HTTPS to the indexing
 Service, and retrieve the document through the search Service.

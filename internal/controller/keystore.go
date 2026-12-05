@@ -21,6 +21,9 @@ const keystoreVolumeName = "serverless-keystore"
 // or errors. Immutable Secret names can still be deleted and recreated; callers
 // check the UID again before each effect, and Kubernetes mounts by name.
 func (r *InstanceReconciler) resolveKeystore(ctx context.Context, instance *v1alpha1.OpenSearchServerless) (string, error) {
+	if instance.Spec.Engine() == v1alpha1.RuntimeRust {
+		return r.resolveRustS3Secret(ctx, instance)
+	}
 	credentials := instance.Spec.Storage.Credentials
 	if credentials == nil {
 		return "", nil
