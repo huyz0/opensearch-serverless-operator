@@ -39,6 +39,9 @@ func validDNSHost(host string) bool {
 }
 
 func (r *InstanceReconciler) peerDNSDomain(instance *v1alpha1.OpenSearchServerless) (string, error) {
+	if instance.Spec.Engine() == v1alpha1.RuntimeRust {
+		return "", r.requireApprovedRustRuntime(instance)
+	}
 	return r.podHTTP().peerDNSDomain(instance)
 }
 

@@ -47,6 +47,7 @@ type InstanceReconciler struct {
 	DevelopmentReleaseWindow        time.Duration
 	DevelopmentReleaseLimit         int
 	DevelopmentWarmupImage          string
+	DevelopmentRustImage            string
 	DevelopmentRuntimeSettingsImage string
 	DevelopmentS3WebIdentityImage   string
 	DevelopmentPeerDNSImage         string
@@ -223,6 +224,8 @@ func (r *InstanceReconciler) reconcileInstanceStatus(ctx context.Context, instan
 	if err := instance.Spec.Validate(); err != nil {
 		condition.Reason = "InvalidSpec"
 		condition.Message = err.Error()
+	} else if err := r.requireApprovedRustRuntime(instance); err != nil {
+		condition.Reason, condition.Message = "RuntimeUnavailable", err.Error()
 	} else if r.Core == nil {
 		condition.Reason = "StorageUnavailable"
 		condition.Message = "Storage configuration reader is unavailable"
@@ -410,7 +413,7 @@ func (r *InstanceReconciler) reconcileServingInstance(ctx context.Context, insta
 					return result, err
 				}
 			}
-			if r.DevelopmentSearchScaleDown && instance.Status.ScaleDownRetirement == nil {
+			if r.DevelopmentSearchScaleDown && instance.Spec.Engine() != v1alpha1.RuntimeRust && instance.Status.ScaleDownRetirement == nil {
 				if result, handled, err := r.reconcileSearchScaleDown(ctx, instance); handled || err != nil {
 					return result, err
 				}

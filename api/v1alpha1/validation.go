@@ -31,6 +31,16 @@ func (spec OpenSearchServerlessSpec) Validate() error {
 	if !digestImage.MatchString(spec.Image) || spec.ServiceAccountName == "" {
 		return fmt.Errorf("a digest-pinned image and service account are required")
 	}
+	if spec.RuntimeEngine != "" && spec.RuntimeEngine != "Java" && spec.RuntimeEngine != RuntimeRust {
+		return fmt.Errorf("unsupported runtime engine")
+	}
+	if spec.Engine() == RuntimeRust {
+		if err := spec.validateRust(); err != nil {
+			return err
+		}
+	} else if spec.Storage.Credentials != nil && spec.Storage.Credentials.Type == "S3Secret" {
+		return fmt.Errorf("S3Secret credentials require the Rust development runtime")
+	}
 	if err := validateStorage(spec.Storage); err != nil {
 		return err
 	}
@@ -73,12 +83,16 @@ func validateStorage(storage Storage) error {
 	if credentials := storage.Credentials; credentials != nil {
 		switch credentials.Type {
 		case "WorkloadIdentity":
-			if credentials.KeystoreSecretRef != nil || !ValidAWSRoleARN(credentials.AWSRoleARN) {
+			if credentials.KeystoreSecretRef != nil || credentials.S3SecretRef != nil || !ValidAWSRoleARN(credentials.AWSRoleARN) {
 				return fmt.Errorf("workload identity requires an AWS role ARN and cannot include a keystore reference")
 			}
 		case "Keystore":
-			if credentials.KeystoreSecretRef == nil || credentials.KeystoreSecretRef.Name == "" || credentials.AWSRoleARN != "" {
+			if credentials.KeystoreSecretRef == nil || credentials.KeystoreSecretRef.Name == "" || credentials.S3SecretRef != nil || credentials.AWSRoleARN != "" {
 				return fmt.Errorf("keystore credentials require a Secret reference")
+			}
+		case "S3Secret":
+			if credentials.S3SecretRef == nil || len(validation.IsDNS1123Subdomain(credentials.S3SecretRef.Name)) != 0 || credentials.KeystoreSecretRef != nil || credentials.AWSRoleARN != "" {
+				return fmt.Errorf("S3Secret credentials require only a same-namespace Secret reference")
 			}
 		default:
 			return fmt.Errorf("unsupported storage credential type %q", credentials.Type)
@@ -343,4 +357,43 @@ func validTLSChannel(channel *TLSChannel) bool {
 	default:
 		return false
 	}
+}
+
+// Engine selects Rust for the default new (S3Secret) profile. It must not
+// reinterpret older resources whose runtime engine was absent from the API.
+func (spec OpenSearchServerlessSpec) Engine() string {
+	if spec.RuntimeEngine != "" {
+		return spec.RuntimeEngine
+	}
+	if spec.Storage.Credentials != nil && spec.Storage.Credentials.Type == "S3Secret" {
+		return RuntimeRust
+	}
+	return "Java"
+}
+
+// validateRust bounds the initial adapter to isolated development instances.
+// Never silently substitute plaintext or Java behavior for requested features.
+func (spec OpenSearchServerlessSpec) validateRust() error {
+	if spec.Storage.Credentials == nil || spec.Storage.Credentials.Type != "S3Secret" {
+		return fmt.Errorf("Rust development requires S3Secret credentials")
+	}
+	if spec.Runtime != nil || len(spec.Plugins) != 0 || spec.TLS != nil || spec.Security != nil || spec.Rollout != nil ||
+		(spec.Availability != nil && spec.Availability.EmergencyCapacity != nil) {
+		return fmt.Errorf("Rust development does not yet support custom runtime settings, plugins, managed TLS/security, rollouts or emergency capacity")
+	}
+	for _, pool := range spec.Pools {
+		if pool.Runtime != nil || pool.JVMHeap != "" || pool.WarmOnJoin || pool.WarmReadiness != "" || pool.ColdStartPolicy != "" {
+			return fmt.Errorf("Rust development does not accept JVM settings or Java warm-up settings")
+		}
+		needed := resource.MustParse("768Mi")
+		request := pool.Resources.Requests[corev1.ResourceMemory]
+		limit := pool.Resources.Limits[corev1.ResourceMemory]
+		if request.Cmp(needed) < 0 || (!limit.IsZero() && limit.Cmp(request) < 0) {
+			return fmt.Errorf("Rust development requires a memory request of at least 768Mi and no lower memory limit")
+		}
+		if len(pool.Sidecars) != 0 || len(pool.NativeSidecars) != 0 || len(pool.SidecarVolumes) != 0 {
+			return fmt.Errorf("Rust development does not yet support sidecars or sidecar volumes")
+		}
+	}
+	return nil
 }

@@ -1,0 +1,15 @@
+# Build from the operator root, with a compatible native runtime base by digest
+# and the linux oss-node binary staged at runtime/staged-rust/oss-node.
+ARG RUST_BASE
+ARG GO_BASE=docker.io/library/golang:1.23.12@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
+FROM ${GO_BASE} AS drain
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd/rust-drain ./cmd/rust-drain
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -mod=readonly -trimpath -o /oss-rust-drain ./cmd/rust-drain
+
+FROM ${RUST_BASE}
+COPY --chmod=0555 runtime/staged-rust/oss-node /usr/local/bin/oss-node
+COPY --from=drain --chmod=0555 /oss-rust-drain /usr/local/bin/oss-rust-drain
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/oss-node"]

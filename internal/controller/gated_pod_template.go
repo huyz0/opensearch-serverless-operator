@@ -64,6 +64,9 @@ func recoverCreationIntent(instance *v1alpha1.OpenSearchServerless, pod *corev1.
 }
 
 func renderGatedPod(instance *v1alpha1.OpenSearchServerless, intent *v1alpha1.PodCreationIntent, profile *placement.Resolved, domain, qualifiedRuntimeImage string) (*corev1.Pod, error) {
+	if instance.Spec.Engine() == v1alpha1.RuntimeRust {
+		return renderRustPod(instance, intent, profile, domain)
+	}
 	if intent == nil || intent.PeerDNS != (domain != "") {
 		return nil, fmt.Errorf("peer DNS mode differs from recorded Pod intent")
 	}
