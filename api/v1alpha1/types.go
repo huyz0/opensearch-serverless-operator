@@ -43,7 +43,8 @@ type Storage struct {
 }
 
 // StorageCredentials selects a Java workload identity/keystore or a Rust S3 Secret.
-// +kubebuilder:validation:XValidation:rule="(oldSelf.hasValue() && self == oldSelf.value()) || (self.type == 'WorkloadIdentity' ? has(self.awsRoleArn) && size(self.awsRoleArn) > 0 && !has(self.keystoreSecretRef) && !has(self.s3SecretRef) : self.type == 'S3Secret' ? has(self.s3SecretRef) && !has(self.keystoreSecretRef) && !has(self.awsRoleArn) : has(self.keystoreSecretRef) && !has(self.s3SecretRef) && (!has(self.awsRoleArn) || size(self.awsRoleArn) == 0))",optionalOldSelf=true,message="select exactly the credential inputs for the storage credential type"
+// +kubebuilder:validation:XValidation:rule="(oldSelf.hasValue() && self == oldSelf.value()) || self.type == 'S3Secret' || (!has(self.s3SecretRef) && (self.type == 'WorkloadIdentity' ? has(self.awsRoleArn) && size(self.awsRoleArn) > 0 && !has(self.keystoreSecretRef) : has(self.keystoreSecretRef) && (!has(self.awsRoleArn) || size(self.awsRoleArn) == 0)))",optionalOldSelf=true,message="select an AWS role ARN for WorkloadIdentity or a Secret reference for Keystore"
+// +kubebuilder:validation:XValidation:rule="(oldSelf.hasValue() && self == oldSelf.value()) || self.type != 'S3Secret' || (has(self.s3SecretRef) && !has(self.keystoreSecretRef) && !has(self.awsRoleArn))",optionalOldSelf=true,message="select only an S3 Secret reference for S3Secret"
 type StorageCredentials struct {
 	// +kubebuilder:validation:Enum=Keystore;WorkloadIdentity;S3Secret
 	Type              string          `json:"type"`

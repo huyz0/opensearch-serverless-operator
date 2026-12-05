@@ -3595,16 +3595,19 @@ spec:
                     - type
                     type: object
                     x-kubernetes-validations:
-                    - message: select exactly the credential inputs for the storage
-                        credential type
+                    - message: select an AWS role ARN for WorkloadIdentity or a Secret
+                        reference for Keystore
                       optionalOldSelf: true
-                      rule: '(oldSelf.hasValue() && self == oldSelf.value()) || (self.type
-                        == ''WorkloadIdentity'' ? has(self.awsRoleArn) && size(self.awsRoleArn)
-                        > 0 && !has(self.keystoreSecretRef) && !has(self.s3SecretRef)
-                        : self.type == ''S3Secret'' ? has(self.s3SecretRef) && !has(self.keystoreSecretRef)
-                        && !has(self.awsRoleArn) : has(self.keystoreSecretRef) &&
-                        !has(self.s3SecretRef) && (!has(self.awsRoleArn) || size(self.awsRoleArn)
-                        == 0))'
+                      rule: '(oldSelf.hasValue() && self == oldSelf.value()) || self.type
+                        == ''S3Secret'' || (!has(self.s3SecretRef) && (self.type ==
+                        ''WorkloadIdentity'' ? has(self.awsRoleArn) && size(self.awsRoleArn)
+                        > 0 && !has(self.keystoreSecretRef) : has(self.keystoreSecretRef)
+                        && (!has(self.awsRoleArn) || size(self.awsRoleArn) == 0)))'
+                    - message: select only an S3 Secret reference for S3Secret
+                      optionalOldSelf: true
+                      rule: (oldSelf.hasValue() && self == oldSelf.value()) || self.type
+                        != 'S3Secret' || (has(self.s3SecretRef) && !has(self.keystoreSecretRef)
+                        && !has(self.awsRoleArn))
                   endpoint:
                     type: string
                   pathStyleAccess:

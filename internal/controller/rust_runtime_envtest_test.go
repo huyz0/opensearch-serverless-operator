@@ -55,6 +55,12 @@ func TestRustDefaultAndJavaContinuityOnAPIServer(t *testing.T) {
 		obj.UID = ""
 		obj.Status = v1alpha1.OpenSearchServerlessStatus{}
 	}
+	mixed := rust.DeepCopy()
+	mixed.Name = "invalid-rust-credentials"
+	mixed.Spec.Storage.Credentials.KeystoreSecretRef = &v1alpha1.LocalReference{Name: "java-keystore"}
+	if err := kube.Create(ctx, mixed, client.DryRunAll); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "select only an S3 Secret reference for S3Secret") {
+		t.Fatalf("API server did not reject mixed Rust credentials with the Rust-specific message: %v", err)
+	}
 	java.Name = "legacy-java"
 	java.Spec.Storage.Credentials = nil
 	for _, obj := range []*v1alpha1.OpenSearchServerless{rust, java} {
