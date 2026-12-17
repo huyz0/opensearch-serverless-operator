@@ -39,6 +39,8 @@ jobs:
                 ;;
             esac
           done <<< "$dependencies"
+      - name: Vet
+        run: go vet ./...
       - name: Unit and race tests
         run: go test -race ./api/... ./pkg/... ./internal/... ./cmd/...
       - name: Plan and preview verification
@@ -47,6 +49,7 @@ jobs:
           python tools/test_verify_plan.py
           python tools/test_preview_operator_change.py
           python tools/test_diagnose_operator.py
+          python tools/test_strip_pr_footer.py
 
   development-release:
     runs-on: ubuntu-24.04
@@ -79,4 +82,4 @@ jobs:
           tar -xzf "$archive" -C "$test_assets"
           export KUBEBUILDER_ASSETS="$test_assets/controller-tools/envtest"
           export PATH="$KUBEBUILDER_ASSETS:$PATH"
-          go test -mod=readonly -count=1 -tags envtest ./internal/controller ./pkg/podlifecycle/kubernetes ./tools/releasecheck ./cmd/rollout-evidence-publisher
+          go test -mod=readonly -count=1 -tags envtest ./internal/controller ./internal/tlsconfig ./internal/workload ./pkg/podlifecycle/kubernetes ./tools/releasecheck ./cmd/rollout-evidence-publisher
