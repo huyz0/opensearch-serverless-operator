@@ -21,6 +21,10 @@ const rustDrain = "/usr/local/bin/oss-rust-drain"
 const rustAccessKey = "access-key-id"
 const rustSecretKey = "secret-access-key"
 
+// rustPageCacheBytes bounds the node's disk page-cache tier in its emptyDir.
+// oss-node refuses OSS_PAGE_CACHE_DIR without a size of at least 1 MiB.
+const rustPageCacheBytes = int64(1 << 30)
+
 // The early branch remains part of the existing gated Pod pipeline: the same
 // ownership, admission, store pin, rate limit and scheduling checks still run.
 func renderRustPod(instance *v1alpha1.OpenSearchServerless, intent *v1alpha1.PodCreationIntent, profile *placement.Resolved, domain string) (*corev1.Pod, error) {
@@ -91,6 +95,7 @@ func renderRustPod(instance *v1alpha1.OpenSearchServerless, intent *v1alpha1.Pod
 		rustLiteral("OSS_HTTP_ADDR", "0.0.0.0:9200"),
 		rustLiteral("OSS_TRANSPORT_ADDR", "0.0.0.0:9300"),
 		rustLiteral("OSS_PAGE_CACHE_DIR", "/var/lib/serverless/pages"),
+		rustLiteral("OSS_PAGE_CACHE_BYTES", strconv.FormatInt(rustPageCacheBytes, 10)),
 		rustLiteral("OSS_STORE", "s3"),
 		rustLiteral("OSS_S3_ENDPOINT", store.Endpoint),
 		rustLiteral("OSS_S3_BUCKET", store.Bucket),

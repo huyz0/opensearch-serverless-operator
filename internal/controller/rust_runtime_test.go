@@ -63,7 +63,8 @@ func TestRustRendersBothRolesAndPreservesAdmissionBoundary(t *testing.T) {
 			}
 			for name, value := range map[string]string{"OSS_ROLES": role, "OSS_NODE_ID": "rust-1",
 				"OSS_ADVERTISE_ADDR": "$(POD_IP):9300", "OSS_MEMORY_BYTES": "805306368",
-				"OSS_BASE": "operator-rust/instance-rust/", "OSS_S3_BUCKET": "rust-isolated"} {
+				"OSS_BASE": "operator-rust/instance-rust/", "OSS_S3_BUCKET": "rust-isolated",
+				"OSS_PAGE_CACHE_DIR": "/var/lib/serverless/pages", "OSS_PAGE_CACHE_BYTES": "1073741824"} {
 				if env[name].Value != value {
 					t.Errorf("%s=%q, want %q", name, env[name].Value, value)
 				}
