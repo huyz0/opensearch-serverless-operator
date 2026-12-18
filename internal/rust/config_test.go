@@ -267,3 +267,12 @@ func TestSecurityProbesThroughTheHelperWithTheAdminCredentials(t *testing.T) {
 		t.Fatalf("security keys %v", settings)
 	}
 }
+
+// A node that refuses its configuration exits after printing why; the log
+// tail must become the termination message the status repeats.
+func TestNodeLogTailBecomesTheTerminationMessage(t *testing.T) {
+	c := NodePod(testInstance(), v1alpha2.RoleIngest, "zone-a", "rev1234567890abcd").Spec.Containers[0]
+	if c.TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError {
+		t.Fatalf("termination message policy %q", c.TerminationMessagePolicy)
+	}
+}

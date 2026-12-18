@@ -221,6 +221,24 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   Pods turn Ready through the exec probe, a wrong password gets 401, the
   settings PUT is applied with auth, and a deleted Pod drains (its probe then
   reads 503) with no failed preStop hook.
+- **Edge.** Checked on k3s with RustFS (provisional): HTTPS on the tls port
+  (HTTP/2, 401 without credentials when security is on), h2c, gRPC health
+  over TLS (gRPC uses the tls listener's certificate when tls is set) and the
+  h3 UDP socket bound. The edge reserves its buffers from the node's
+  request-body pool at start: with default limits, gRPC plus h3 asked for
+  184 MiB, and a 1Gi memory request left the pool 154 MiB, so the node exited;
+  2Gi booted. The CRD documents this rather than refusing it, since the edge
+  limits are node settings.
+- **Crashing Pods.** The node prints why it refuses a configuration and exits.
+  The container's termination message falls back to the log tail, and while a
+  Pod at the current revision is crash-looping (down now after a non-zero
+  exit), `Progressing` and `Ready` name it with its restart count and exit
+  code. They quote the last line only when it is one of the node's own
+  `opensearch-serverless node:` refusals, without control characters and cut
+  to 300 bytes; for OOMKilled and similar they give the reason instead. Status
+  is readable by more users than Pod logs, so a node refusal that echoes a
+  setting value would show it there. Follow-up: check that the node's boot
+  refusals never quote a value, and pin that with a node-side test.
 - **Membership.** With `kubernetes`, the operator creates a headless Service
   that publishes not-ready addresses and has a port named `transport`. It also
   creates a ServiceAccount with a Role to get, list and watch EndpointSlices

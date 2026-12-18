@@ -449,6 +449,9 @@ func (r *Reconciler) recordStatus(instance *v1alpha2.OpenSearchServerless, group
 	if action.Pod != nil {
 		message += " (Pod " + action.Pod.Name + ")"
 	}
+	if crash := crashing(groups, revision); crash != "" {
+		message += "; " + crash
+	}
 	r.setCondition(instance, ConditionProgressing, metav1.ConditionTrue, reason, message)
 	r.setReady(instance, metav1.ConditionFalse, "Progressing", message)
 }

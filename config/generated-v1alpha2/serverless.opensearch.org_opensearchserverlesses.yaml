@@ -73,9 +73,16 @@ spec:
                   Edge configures the node's listeners beyond plain HTTP on 9200 and
                   transport on 9300. HTTP/3 serves QUIC over UDP with the TLS listener's
                   certificate, so it needs tls.
+
+                  The edge reserves its buffers from the node's request-body pool at start,
+                  and the node exits if they do not fit. gRPC reserves about
+                  edge_max_streams x edge_grpc_max_message x 4 on top of the stream buffers,
+                  so size the memory request for it or lower those node settings.
                 properties:
                   grpc:
-                    description: Listener is an extra edge listener on its own port.
+                    description: |-
+                      GRPC serves the OpenSearch gRPC API. It uses TLS with the tls
+                      listener's certificate when tls is set, and clear-text HTTP/2 otherwise.
                     properties:
                       port:
                         format: int32

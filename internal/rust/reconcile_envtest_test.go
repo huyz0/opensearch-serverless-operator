@@ -186,6 +186,22 @@ func TestReconcileCreatesAnInstanceAndReportsReady(t *testing.T) {
 	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady); c == nil || c.Status != metav1.ConditionFalse {
 		t.Fatalf("Ready before any Pod is ready: %+v", c)
 	}
+	// A Pod whose node keeps refusing its configuration says why.
+	crashing := k.pods()[0]
+	crashing.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "oss-node", RestartCount: 2,
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 2, Reason: "Error",
+			Message: "starting\nopensearch-serverless node: configuration: refused"}}}}
+	if err := k.c.Status().Update(context.Background(), &crashing); err != nil {
+		t.Fatal(err)
+	}
+	k.reconcile()
+	want := "Pod " + crashing.Name + " restarted 2 times, last exit 2: opensearch-serverless node: configuration: refused"
+	for _, kind := range []string{ConditionProgressing, ConditionReady} {
+		if c := meta.FindStatusCondition(k.instance().Status.Conditions, kind); c == nil || !strings.Contains(c.Message, want) {
+			t.Fatalf("%s does not say why the Pod restarts: %+v", kind, c)
+		}
+	}
 	k.readyAll(k.now.Add(-time.Minute))
 	k.reconcile()
 	got := k.instance()
