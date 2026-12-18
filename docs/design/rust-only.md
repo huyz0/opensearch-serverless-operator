@@ -166,10 +166,23 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   JSON-valued maps. Status records the
   generation applied and the keys the operator owns. A key the operator owned
   and the spec no longer names is reset to `null`. Keys it never owned are
-  left alone. With the security plugin on, the call uses the admin
-  credentials from `security.adminSecretRef`. When the call fails, the
+  left alone. With the security plugin on, the call will use the admin
+  credentials from `security.adminSecretRef` (slice 5; until then the
+  operator refuses `security`). When the call fails, the
   instance reports `ClusterSettingsApplied=False` with the reason, and the
-  operator retries with backoff. Pods keep serving.
+  operator retries every 30 s. Pods keep serving, and `Ready` reflects the
+  Pods only. The operator sends a PUT only when `clusterSettings` differ from
+  what it last applied (a hash in status), on a pass that creates or deletes
+  no Pod, and never polls, so a change made through the API directly stays
+  until `clusterSettings` change again: each PUT is a cluster-state write to
+  the store. Before each PUT it records every key it is about to set as owned,
+  so a key whose PUT outlived a lost status write is still reset later. Status
+  holds up to 512 owned keys, the spec's 256 and as many awaiting a reset; if
+  failed attempts would leave more, the operator first sends a PUT that only
+  resets the dropped keys. After a failure it waits 30 s before the next PUT,
+  however often the instance is reconciled meanwhile. The node accepts unknown
+  keys and does not check every value at PUT time, so a typo is persisted as
+  written.
 - **Instance prefix.** The store base is `<instance-uid>/`, so two instances
   can share a bucket without sharing state.
 - **Zones.** Each zone in a pool is a group with its own replicas and

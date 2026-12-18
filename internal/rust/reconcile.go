@@ -31,6 +31,11 @@ const (
 // Reconciler runs v1alpha2 instances.
 type Reconciler struct {
 	client.Client
+	// Settings persists spec.clusterSettings; SetupWithManager defaults it.
+	Settings SettingsClient
+	// settingsFailedAt holds back the next PUT after a failure. One worker
+	// reconciles, so it needs no lock.
+	settingsFailedAt map[types.UID]time.Time
 	// Direct reads around the cache: Secrets, so the operator needs get on
 	// Secrets and never list or watch, and the Pods a pass plans from, so a
 	// Pod it created a moment ago is never missing from the plan.
@@ -46,6 +51,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.Direct == nil {
 		r.Direct = mgr.GetAPIReader()
+	}
+	if r.Settings == nil {
+		r.Settings = HTTPSettings{}
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha2.OpenSearchServerless{}).
@@ -63,6 +71,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if instance.DeletionTimestamp != nil {
+		delete(r.settingsFailedAt, instance.UID)
 		// Owner references remove every object; the bucket is never touched.
 		return ctrl.Result{}, nil
 	}
@@ -125,6 +134,19 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		return ctrl.Result{}, err
 	}
 
+	// Pod changes go first; settings are applied on passes that change no
+	// Pod, so a slow node never delays a create or delete.
+	var settingsAfter time.Duration
+	if action.Kind != ActionCreate && action.Kind != ActionDelete {
+		after, err := r.applyClusterSettings(ctx, instance, pods)
+		if err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{Requeue: true}, nil
+			}
+			return ctrl.Result{}, err
+		}
+		settingsAfter = after
+	}
 	logger := log.FromContext(ctx)
 	switch action.Kind {
 	case ActionCreate:
@@ -144,6 +166,9 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		return ctrl.Result{RequeueAfter: progressRequeue}, nil
 	case ActionWait:
 		return ctrl.Result{RequeueAfter: progressRequeue}, nil
+	}
+	if settingsAfter > 0 {
+		return ctrl.Result{RequeueAfter: settingsAfter}, nil
 	}
 	return ctrl.Result{RequeueAfter: steadyRequeue}, nil
 }

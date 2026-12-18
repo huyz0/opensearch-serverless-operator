@@ -267,7 +267,8 @@ type OpenSearchServerlessSpec struct {
 	// +optional
 	SecretSettings SecretSettings `json:"secretSettings,omitempty"`
 	// ClusterSettings are persisted with PUT _cluster/settings, each value as
-	// JSON (a string, number, boolean or list). Changing them never replaces
+	// JSON (a string, number, boolean or list; the operator refuses an object,
+	// which the node would flatten into keys it does not own). Changing them never replaces
 	// Pods. Removing a key the operator set resets it.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=256
@@ -369,10 +370,16 @@ type ClusterSettingsStatus struct {
 	// Generation is the instance generation whose clusterSettings were applied.
 	// +optional
 	Generation int64 `json:"generation,omitempty"`
-	// Keys are the settings the operator owns: those it set and has not reset.
+	// Hash identifies the clusterSettings last applied, so a spec change that
+	// leaves them alone sends nothing.
+	// +optional
+	Hash string `json:"hash,omitempty"`
+	// Keys are the settings the operator owns: those it set or is about to set
+	// and has not reset. They are recorded before each PUT, so a key is never
+	// sent without being owned.
 	// +optional
 	// +listType=set
-	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:MaxItems=512
 	Keys []string `json:"keys,omitempty"`
 }
 

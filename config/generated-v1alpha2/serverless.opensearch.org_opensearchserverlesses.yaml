@@ -60,7 +60,8 @@ spec:
                   x-kubernetes-preserve-unknown-fields: true
                 description: |-
                   ClusterSettings are persisted with PUT _cluster/settings, each value as
-                  JSON (a string, number, boolean or list). Changing them never replaces
+                  JSON (a string, number, boolean or list; the operator refuses an object,
+                  which the node would flatten into keys it does not own). Changing them never replaces
                   Pods. Removing a key the operator set resets it.
                   The node checks the keys; they are sent JSON-encoded. The operator
                   refuses serverless.membership.* keys, which follow spec.membership;
@@ -836,12 +837,19 @@ spec:
                       were applied.
                     format: int64
                     type: integer
+                  hash:
+                    description: |-
+                      Hash identifies the clusterSettings last applied, so a spec change that
+                      leaves them alone sends nothing.
+                    type: string
                   keys:
-                    description: 'Keys are the settings the operator owns: those it
-                      set and has not reset.'
+                    description: |-
+                      Keys are the settings the operator owns: those it set or is about to set
+                      and has not reset. They are recorded before each PUT, so a key is never
+                      sent without being owned.
                     items:
                       type: string
-                    maxItems: 256
+                    maxItems: 512
                     type: array
                     x-kubernetes-list-type: set
                 type: object

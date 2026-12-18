@@ -112,9 +112,12 @@ func TestValidate(t *testing.T) {
 		"membership in cluster settings": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"serverless.membership.poll_ms": {Raw: []byte(`500`)}}
 		}, "follows spec.membership"},
-		"cluster settings before they are applied": {func(i *v1alpha2.OpenSearchServerless) {
+		"cluster settings": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"search.max_buckets": {Raw: []byte(`100`)}}
-		}, "not applied"},
+		}, ""},
+		"cluster setting given as an object": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"cluster.routing": {Raw: []byte(` {"allocation":{"enable":"none"}}`)}}
+		}, "is an object"},
 		"security before probes carry credentials": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.Security = &v1alpha2.Security{AdminSecretRef: v1alpha2.LocalReference{Name: "admin"}}
 		}, "security: not supported"},

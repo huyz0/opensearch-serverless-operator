@@ -1,0 +1,226 @@
+package rust
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
+)
+
+// ConditionClusterSettings reports whether spec.clusterSettings is persisted.
+const ConditionClusterSettings = "ClusterSettingsApplied"
+
+// settingsRetry is how soon a failed or waiting apply is tried again.
+const settingsRetry = 30 * time.Second
+
+// SettingsClient sends PUT _cluster/settings to a node.
+type SettingsClient interface {
+	PutClusterSettings(ctx context.Context, baseURL string, body []byte) error
+}
+
+// HTTPSettings is the SettingsClient used in a cluster. It talks to the
+// in-cluster Service directly: no proxy, no redirects, a 10 s bound.
+type HTTPSettings struct{ Client *http.Client }
+
+func defaultSettingsClient() *http.Client {
+	return &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: &http.Transport{Proxy: nil, MaxIdleConns: 4, IdleConnTimeout: 90 * time.Second},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+var settingsHTTP = defaultSettingsClient()
+
+// PutClusterSettings sends the body and refuses any answer but 200.
+func (h HTTPSettings) PutClusterSettings(ctx context.Context, baseURL string, body []byte) error {
+	client := h.Client
+	if client == nil {
+		client = settingsHTTP
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, baseURL+"/_cluster/settings", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		// The node's error body names the refused key; keep a bounded part.
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("PUT _cluster/settings answered %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
+	}
+	// Drain a bounded answer so the connection is reused.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	return nil
+}
+
+// clusterSettingsBody is the persistent update that makes the cluster match
+// the spec: every spec key with its value, and null for each key the operator
+// set before that the spec no longer names. It returns the keys the operator
+// owns once the update is applied.
+func clusterSettingsBody(spec *v1alpha2.OpenSearchServerlessSpec, owned []string) ([]byte, []string) {
+	persistent := map[string]json.RawMessage{}
+	keys := make([]string, 0, len(spec.ClusterSettings))
+	for key, value := range spec.ClusterSettings {
+		persistent[key] = json.RawMessage(value.Raw)
+		keys = append(keys, key)
+	}
+	for _, key := range owned {
+		if _, kept := spec.ClusterSettings[key]; !kept {
+			persistent[key] = json.RawMessage("null")
+		}
+	}
+	sort.Strings(keys)
+	body, err := json.Marshal(map[string]any{"persistent": persistent})
+	if err != nil {
+		panic(err)
+	}
+	return body, keys
+}
+
+// settingsHash identifies a set of cluster settings.
+func settingsHash(spec *v1alpha2.OpenSearchServerlessSpec) string {
+	h := sha256.New()
+	for _, key := range sortedKeys(spec.ClusterSettings) {
+		h.Write([]byte(key))
+		h.Write([]byte{0})
+		h.Write(spec.ClusterSettings[key].Raw)
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// applyClusterSettings persists spec.clusterSettings through the ingest
+// Service once they differ from what was applied, after an ingest Pod is
+// ready. Before the PUT it records every key it is about to set as owned, so
+// a key is never on the cluster without the operator knowing to reset it. It
+// never blocks Pods: a failure is a condition and a retry.
+func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha2.OpenSearchServerless, pods []*corev1.Pod) (time.Duration, error) {
+	applied := instance.Status.ClusterSettings
+	if applied == nil {
+		applied = &v1alpha2.ClusterSettingsStatus{}
+	}
+	hash := settingsHash(&instance.Spec)
+	upToDate := applied.Hash == hash
+	for _, key := range applied.Keys {
+		if _, kept := instance.Spec.ClusterSettings[key]; !kept {
+			upToDate = false
+		}
+	}
+	if upToDate {
+		return 0, nil
+	}
+	if len(instance.Spec.ClusterSettings) == 0 && len(applied.Keys) == 0 {
+		instance.Status.ClusterSettings = &v1alpha2.ClusterSettingsStatus{Generation: instance.Generation, Hash: hash}
+		r.setCondition(instance, ConditionClusterSettings, metav1.ConditionTrue, "NothingToApply", "spec.clusterSettings is empty")
+		return 0, nil
+	}
+	if instance.Spec.Ingest == nil {
+		r.setCondition(instance, ConditionClusterSettings, metav1.ConditionFalse, "NoIngestPool", "cluster settings are applied through the ingest pool")
+		return 0, nil
+	}
+	ready := false
+	for _, pod := range pods {
+		if _, ok := readySince(pod); ok && pod.Labels[LabelRole] == v1alpha2.RoleIngest {
+			ready = true
+			break
+		}
+	}
+	if !ready {
+		r.setCondition(instance, ConditionClusterSettings, metav1.ConditionFalse, "WaitingForIngest", "waiting for a ready ingest Pod")
+		return settingsRetry, nil
+	}
+	if last, failed := r.settingsFailedAt[instance.UID]; failed && r.Now().Sub(last) < settingsRetry {
+		return settingsRetry - r.Now().Sub(last), nil
+	}
+	url := fmt.Sprintf("http://%s.%s.svc:%d", RoleServiceName(instance, v1alpha2.RoleIngest), instance.Namespace, httpPort)
+	body, keys := clusterSettingsBody(&instance.Spec, applied.Keys)
+	// Own the union first: the old keys, which this PUT may reset, and the
+	// new ones, which it sets. A status write that fails here sends nothing.
+	union := map[string]bool{}
+	for _, k := range append(append([]string{}, applied.Keys...), keys...) {
+		union[k] = true
+	}
+	if len(union) > maxOwnedKeys {
+		// Failed attempts left more owned keys than status holds next to the
+		// new ones: reset the ones the spec dropped first, setting nothing.
+		var kept []string
+		for _, k := range applied.Keys {
+			if _, ok := instance.Spec.ClusterSettings[k]; ok {
+				kept = append(kept, k)
+			}
+		}
+		resetOnly := &v1alpha2.OpenSearchServerlessSpec{}
+		resetBody, _ := clusterSettingsBody(resetOnly, droppedKeys(applied.Keys, instance.Spec.ClusterSettings))
+		if err := r.Settings.PutClusterSettings(ctx, url, resetBody); err != nil {
+			r.settingsFailed(instance, err)
+			return settingsRetry, nil
+		}
+		instance.Status.ClusterSettings = &v1alpha2.ClusterSettingsStatus{Generation: applied.Generation, Hash: applied.Hash, Keys: kept}
+		return progressRequeue, nil
+	}
+	// The hash is cleared too: until this PUT is known to have landed, what
+	// the cluster holds is unknown, so a spec reverted meanwhile is sent again.
+	if pending := sortedKeys(union); applied.Hash != "" || strings.Join(pending, "\x00") != strings.Join(applied.Keys, "\x00") {
+		previous := instance.Status.ClusterSettings
+		instance.Status.ClusterSettings = &v1alpha2.ClusterSettingsStatus{Generation: applied.Generation, Keys: pending}
+		if err := r.Status().Update(ctx, instance); err != nil {
+			instance.Status.ClusterSettings = previous
+			return 0, err
+		}
+	}
+	if err := r.Settings.PutClusterSettings(ctx, url, body); err != nil {
+		r.settingsFailed(instance, err)
+		return settingsRetry, nil
+	}
+	delete(r.settingsFailedAt, instance.UID)
+	instance.Status.ClusterSettings = &v1alpha2.ClusterSettingsStatus{Generation: instance.Generation, Hash: hash, Keys: keys}
+	r.setCondition(instance, ConditionClusterSettings, metav1.ConditionTrue, "Applied",
+		fmt.Sprintf("%d settings persisted at generation %d", len(keys), instance.Generation))
+	return 0, nil
+}
+
+// maxOwnedKeys is status.clusterSettings.keys' cap: the spec's 256 keys
+// and as many owned ones waiting for a reset.
+const maxOwnedKeys = 512
+
+// settingsFailed reports a failed PUT and holds the next attempt for
+// settingsRetry, however often the instance is reconciled meanwhile.
+func (r *Reconciler) settingsFailed(instance *v1alpha2.OpenSearchServerless, err error) {
+	if r.settingsFailedAt == nil {
+		r.settingsFailedAt = map[types.UID]time.Time{}
+	}
+	r.settingsFailedAt[instance.UID] = r.Now()
+	r.setCondition(instance, ConditionClusterSettings, metav1.ConditionFalse, "ApplyFailed", err.Error())
+}
+
+// droppedKeys are the owned keys the spec no longer names.
+func droppedKeys(owned []string, spec map[string]apiextensionsv1.JSON) []string {
+	var dropped []string
+	for _, k := range owned {
+		if _, ok := spec[k]; !ok {
+			dropped = append(dropped, k)
+		}
+	}
+	return dropped
+}

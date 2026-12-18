@@ -2,6 +2,7 @@
 package rust
 
 import (
+	"bytes"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -89,9 +90,11 @@ func Validate(instance *v1alpha2.OpenSearchServerless) error {
 		if strings.HasPrefix(key, "serverless.membership.") {
 			return fmt.Errorf("clusterSettings: %s follows spec.membership and cannot be set", key)
 		}
-	}
-	if len(spec.ClusterSettings) > 0 {
-		return fmt.Errorf("clusterSettings: not applied by this operator version yet")
+		// The node flattens an object into dotted keys the operator would not
+		// own, so a dropped one could never be reset.
+		if raw := bytes.TrimSpace(spec.ClusterSettings[key].Raw); len(raw) > 0 && raw[0] == '{' {
+			return fmt.Errorf("clusterSettings: %s is an object; write each setting as its own dotted key", key)
+		}
 	}
 	for _, role := range spec.Roles() {
 		pool := spec.Pool(role)

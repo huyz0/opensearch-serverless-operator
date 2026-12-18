@@ -4,6 +4,7 @@ package rust
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,15 +20,36 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
+	"errors"
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 )
 
+// fakeSettings records each PUT _cluster/settings and fails while fail is set.
+type fakeSettings struct {
+	urls, bodies []string
+	fail         error
+	// during runs inside a PUT, as a user editing the spec meanwhile would.
+	during func()
+}
+
+func (f *fakeSettings) PutClusterSettings(_ context.Context, url string, body []byte) error {
+	f.urls = append(f.urls, url)
+	f.bodies = append(f.bodies, string(body))
+	if f.during != nil {
+		f.during()
+		f.during = nil
+	}
+	return f.fail
+}
+
 type cluster struct {
-	t   *testing.T
-	c   client.Client
-	r   *Reconciler
-	now time.Time
-	key client.ObjectKey
+	settings *fakeSettings
+	t        *testing.T
+	c        client.Client
+	r        *Reconciler
+	now      time.Time
+	key      client.ObjectKey
 }
 
 func newCluster(t *testing.T) *cluster {
@@ -50,7 +72,8 @@ func newCluster(t *testing.T) *cluster {
 		t.Fatal(err)
 	}
 	k := &cluster{t: t, c: c, now: time.Now()}
-	k.r = &Reconciler{Client: c, Direct: c, Now: func() time.Time { return k.now }}
+	k.settings = &fakeSettings{}
+	k.r = &Reconciler{Client: c, Direct: c, Settings: k.settings, Now: func() time.Time { return k.now }}
 	immutable := true
 	if err := c.Create(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3", Namespace: "default"}, Immutable: &immutable,
 		Data: map[string][]byte{"access-key-id": []byte("a"), "secret-access-key": []byte("b")}}); err != nil {
@@ -285,5 +308,213 @@ func TestReconcileRefusesAConfigMapItDidNotRender(t *testing.T) {
 	}
 	if _, err := k.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: k.key}); err == nil || !strings.Contains(err.Error(), "not this instance's rendered file") {
 		t.Fatalf("foreign ConfigMap accepted: %v", err)
+	}
+}
+
+func TestReconcilePersistsClusterSettingsOncePerGeneration(t *testing.T) {
+	k := newCluster(t)
+	i := smallInstance()
+	i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"search.max_buckets": {Raw: []byte(`20000`)}, "a.b": {Raw: []byte(`"x"`)}}
+	k.create(i)
+	for step := 0; step < 4; step++ {
+		k.reconcile()
+	}
+	if len(k.settings.bodies) != 0 {
+		t.Fatalf("applied before an ingest Pod was ready: %v", k.settings.bodies)
+	}
+	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionClusterSettings); c == nil || c.Reason != "WaitingForIngest" {
+		t.Fatalf("condition %+v", c)
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.settings.fail = errors.New("connection refused")
+	k.reconcile()
+	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionClusterSettings); c == nil || c.Reason != "ApplyFailed" {
+		t.Fatalf("condition after a failure %+v", c)
+	}
+	k.settings.fail = nil
+	// Passes within 30 s of the failure send nothing, however many there are.
+	k.reconcile()
+	k.reconcile()
+	if len(k.settings.bodies) != 1 {
+		t.Fatalf("%d PUTs within 30 s of a failure", len(k.settings.bodies))
+	}
+	k.now = k.now.Add(31 * time.Second)
+	k.reconcile()
+	k.reconcile()
+	if len(k.settings.bodies) != 2 {
+		t.Fatalf("%d PUTs, want the failed one and one success", len(k.settings.bodies))
+	}
+	if want := `{"persistent":{"a.b":"x","search.max_buckets":20000}}`; k.settings.bodies[1] != want || k.settings.urls[1] != "http://demo-ingest.default.svc:9200" {
+		t.Fatalf("sent %s to %s", k.settings.bodies[1], k.settings.urls[1])
+	}
+	got := k.instance()
+	if got.Status.ClusterSettings == nil || got.Status.ClusterSettings.Generation != got.Generation || strings.Join(got.Status.ClusterSettings.Keys, ",") != "a.b,search.max_buckets" {
+		t.Fatalf("status %+v", got.Status.ClusterSettings)
+	}
+	revision := got.Status.Revision
+
+	got.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"search.max_buckets": {Raw: []byte(`30000`)}}
+	if err := k.c.Update(context.Background(), got); err != nil {
+		t.Fatal(err)
+	}
+	k.reconcile()
+	if want := `{"persistent":{"a.b":null,"search.max_buckets":30000}}`; k.settings.bodies[len(k.settings.bodies)-1] != want {
+		t.Fatalf("sent %s, want %s", k.settings.bodies[len(k.settings.bodies)-1], want)
+	}
+	after := k.instance()
+	if strings.Join(after.Status.ClusterSettings.Keys, ",") != "search.max_buckets" {
+		t.Fatalf("owned keys %v", after.Status.ClusterSettings.Keys)
+	}
+	if after.Status.Revision != revision {
+		t.Fatal("a cluster settings change rolled the Pods")
+	}
+}
+
+// readyWithSettings brings an instance with the given cluster settings to
+// Ready with them applied.
+func readyWithSettings(t *testing.T, settings map[string]string) *cluster {
+	k := newCluster(t)
+	i := smallInstance()
+	i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{}
+	for key, v := range settings {
+		i.Spec.ClusterSettings[key] = apiextensionsv1.JSON{Raw: []byte(v)}
+	}
+	k.create(i)
+	for step := 0; step < 4; step++ {
+		k.reconcile()
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.reconcile()
+	return k
+}
+
+func (k *cluster) edit(change func(*v1alpha2.OpenSearchServerless)) {
+	k.t.Helper()
+	i := k.instance()
+	change(i)
+	if err := k.c.Update(context.Background(), i); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
+func (k *cluster) lastBody() string {
+	if len(k.settings.bodies) == 0 {
+		return ""
+	}
+	return k.settings.bodies[len(k.settings.bodies)-1]
+}
+
+func TestReconcileSendsNothingForAnUnrelatedSpecChange(t *testing.T) {
+	k := readyWithSettings(t, map[string]string{"a.b": `1`})
+	sent := len(k.settings.bodies)
+	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.Search.Zones[0].Replicas = 3 })
+	for step := 0; step < 3; step++ {
+		k.reconcile()
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.reconcile()
+	if len(k.settings.bodies) != sent {
+		t.Fatalf("a replica change sent %d PUTs", len(k.settings.bodies)-sent)
+	}
+}
+
+func TestReconcileResetsEveryOwnedKeyWhenTheSpecEmpties(t *testing.T) {
+	k := readyWithSettings(t, map[string]string{"a.b": `1`, "c.d": `"x"`})
+	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.ClusterSettings = nil })
+	k.reconcile()
+	if want := `{"persistent":{"a.b":null,"c.d":null}}`; k.lastBody() != want {
+		t.Fatalf("sent %s, want %s", k.lastBody(), want)
+	}
+	if got := k.instance().Status.ClusterSettings; len(got.Keys) != 0 {
+		t.Fatalf("still owns %v", got.Keys)
+	}
+}
+
+// A key sent in a pass whose final status write is lost is still owned, so
+// dropping it later resets it.
+func TestReconcileOwnsAKeyBeforeSendingIt(t *testing.T) {
+	k := readyWithSettings(t, map[string]string{"a.b": `1`})
+	k.edit(func(i *v1alpha2.OpenSearchServerless) {
+		i.Spec.ClusterSettings["typo.key"] = apiextensionsv1.JSON{Raw: []byte(`2`)}
+	})
+	// The user edits the spec again while the PUT is in flight, so the pass's
+	// final status write conflicts and is dropped.
+	k.settings.during = func() {
+		k.edit(func(i *v1alpha2.OpenSearchServerless) { delete(i.Spec.ClusterSettings, "typo.key") })
+	}
+	k.reconcile()
+	if !strings.Contains(k.lastBody(), `"typo.key":2`) {
+		t.Fatalf("typo.key was not sent: %s", k.lastBody())
+	}
+	k.reconcile()
+	if want := `{"persistent":{"a.b":1,"typo.key":null}}`; k.lastBody() != want {
+		t.Fatalf("sent %s, want %s", k.lastBody(), want)
+	}
+	if keys := k.instance().Status.ClusterSettings.Keys; strings.Join(keys, ",") != "a.b" {
+		t.Fatalf("owns %v", keys)
+	}
+}
+
+func manyKeys(prefix string, n int) map[string]apiextensionsv1.JSON {
+	m := map[string]apiextensionsv1.JSON{}
+	for i := 0; i < n; i++ {
+		m[fmt.Sprintf("%s.k%03d", prefix, i)] = apiextensionsv1.JSON{Raw: []byte(`1`)}
+	}
+	return m
+}
+
+// Failed attempts can leave more owned keys than status holds next to a new
+// spec; the dropped ones are reset first, and the new ones applied after.
+func TestReconcileResetsDroppedKeysFirstWhenOwnedKeysWouldOverflow(t *testing.T) {
+	k := newCluster(t)
+	i := smallInstance()
+	i.Spec.ClusterSettings = manyKeys("a", 256)
+	k.create(i)
+	for step := 0; step < 4; step++ {
+		k.reconcile()
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.reconcile()
+	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.ClusterSettings = manyKeys("b", 256) })
+	k.settings.fail = errors.New("refused")
+	k.reconcile()
+	if n := len(k.instance().Status.ClusterSettings.Keys); n != 512 {
+		t.Fatalf("owns %d keys after a failed swap, want 512", n)
+	}
+	k.settings.fail = nil
+	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.ClusterSettings = manyKeys("c", 256) })
+	k.now = k.now.Add(31 * time.Second)
+	sent := len(k.settings.bodies)
+	k.reconcile()
+	k.reconcile()
+	bodies := k.settings.bodies[sent:]
+	if len(bodies) != 2 || strings.Contains(bodies[0], `"c.k000"`) || !strings.Contains(bodies[0], `"a.k000":null`) ||
+		!strings.Contains(bodies[0], `"b.k255":null`) || !strings.Contains(bodies[1], `"c.k000":1`) {
+		t.Fatalf("sent %d bodies: %.200v", len(bodies), bodies)
+	}
+	got := k.instance().Status.ClusterSettings
+	if len(got.Keys) != 256 || got.Keys[0] != "c.k000" {
+		t.Fatalf("owns %d keys starting %v", len(got.Keys), got.Keys[:1])
+	}
+}
+
+// A PUT whose outcome is unknown (a timeout after the node wrote it) leaves
+// the cluster possibly at the new value, so reverting the spec sends again.
+func TestReconcileResendsARevertedSpecAfterAnUnknownOutcome(t *testing.T) {
+	k := readyWithSettings(t, map[string]string{"k.k": `1`})
+	k.edit(func(i *v1alpha2.OpenSearchServerless) {
+		i.Spec.ClusterSettings["k.k"] = apiextensionsv1.JSON{Raw: []byte(`2`)}
+	})
+	k.settings.fail = errors.New("timeout")
+	k.reconcile()
+	k.settings.fail = nil
+	k.edit(func(i *v1alpha2.OpenSearchServerless) {
+		i.Spec.ClusterSettings["k.k"] = apiextensionsv1.JSON{Raw: []byte(`1`)}
+	})
+	k.now = k.now.Add(31 * time.Second)
+	sent := len(k.settings.bodies)
+	k.reconcile()
+	if len(k.settings.bodies) != sent+1 || k.lastBody() != `{"persistent":{"k.k":1}}` {
+		t.Fatalf("after reverting sent %d: %s", len(k.settings.bodies)-sent, k.lastBody())
 	}
 }
