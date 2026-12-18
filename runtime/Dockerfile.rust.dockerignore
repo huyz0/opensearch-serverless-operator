@@ -1,0 +1,8 @@
+**
+!go.mod
+!go.sum
+!cmd/rust-drain/
+!cmd/rust-drain/**
+!internal/rust/lifecycle/
+!internal/rust/lifecycle/**
+!runtime/staged-rust/oss-node

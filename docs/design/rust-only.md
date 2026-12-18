@@ -1,6 +1,6 @@
 # Rust-only operator
 
-Status: proposed (2026-12-18). Owner decision: the operator runs only the Rust
+Status: accepted and built (2026-12-18). Owner decision: the operator runs only the Rust
 `oss-node` from huyz0/opensearch-serverless and exposes what that node offers.
 The Java serverless shell is no longer a supported runtime.
 
@@ -45,7 +45,9 @@ Two ways were considered:
   reusing the engine-neutral packages. Then delete v1alpha1, the Java controller
   and its helpers in one change.** The reused packages are `pkg/podlifecycle`
   (planner and executors), `internal/placement` (node profiles), the PDB and
-  Service renderers, and the envtest harness.
+  Service renderers, and the envtest harness. (As built, the controller
+  needed neither `pkg/podlifecycle` nor `internal/placement`; both were
+  deleted with the rest.)
 
 **Chosen: B.** Two independent reviews both chose B. Java is spread through 70
 of the controller's files and the v1alpha1 status. The Rust branch itself
