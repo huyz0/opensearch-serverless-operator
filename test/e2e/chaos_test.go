@@ -9,9 +9,12 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
@@ -75,36 +78,47 @@ func TestFailureScenarios(t *testing.T) {
 	s.verify()
 }
 
-// podKilled: Chaos Mesh kills a Pod of the role; the operator replaces it.
+// podKilled: Chaos Mesh kills the zone-a Pod of the role; the operator
+// replaces it, and the replacement must pass its own readiness probe.
 func podKilled(role string) func(*suite, string) {
 	return func(s *suite, name string) {
+		old := s.onePod(role, "zone-a")
 		start := time.Now()
 		s.chaos("PodChaos", "pod-kill-"+role, map[string]any{"action": "pod-kill", "mode": "one", "selector": selector(role, "zone-a")})
-		s.eventually(name+": the Pod is replaced", recoverPod, func() bool {
-			c := s.condition("Ready")
-			return c != nil && c.Status == metav1.ConditionFalse
+		s.eventually(name+": a new Pod serves", recoverPod, func() bool {
+			for _, p := range s.pods(role, "zone-a") {
+				if p.UID == old.UID {
+					return false
+				}
+			}
+			for _, p := range s.pods(role, "zone-a") {
+				if ready(p) {
+					return true
+				}
+			}
+			return false
 		})
+		s.record(name, "replacement Pod Ready, from the kill", time.Since(start))
 		s.waitReady(name, recoverPod)
-		s.record(name, "Ready again, from the kill", time.Since(start))
 	}
 }
 
 // containerKilled: Chaos Mesh kills the node container of an ingest Pod; the
-// kubelet restarts it.
+// kubelet restarts it, and the Pod must pass its readiness probe again.
 func containerKilled(s *suite, name string) {
 	pod := s.onePod(v1alpha2.RoleIngest, "zone-b")
 	start := time.Now()
 	s.chaos("PodChaos", "container-kill", map[string]any{"action": "container-kill", "mode": "one",
 		"containerNames": []any{"oss-node"}, "selector": selector(v1alpha2.RoleIngest, "zone-b")})
-	s.eventually(name+": the container restarts", recoverPod, func() bool {
+	s.eventually(name+": the restarted container serves", recoverPod, func() bool {
 		var p corev1.Pod
 		if err := s.c.Get(context.Background(), client.ObjectKeyFromObject(&pod), &p); err != nil {
 			return false
 		}
-		return restarts(p) > restarts(pod)
+		return restarts(p) > restarts(pod) && ready(p)
 	})
+	s.record(name, "restarted Pod Ready, from the kill", time.Since(start))
 	s.waitReady(name, recoverPod)
-	s.record(name, "Ready again, from the kill", time.Since(start))
 }
 
 // processFrozen: the node process of an ingest Pod is stopped with SIGSTOP
@@ -134,15 +148,21 @@ func objectsDeleted(s *suite, name string) {
 	ctx := context.Background()
 	i := s.instance()
 	owned := client.MatchingLabels{"serverless.opensearch.org/instance-uid": string(i.UID)}
+	// Stop the operator first, so the objects come back from a new operator
+	// and not from the old one reconciling through its termination grace.
+	s.scaleOperator(0)
+	before := s.ownedUIDs(owned)
 	start := time.Now()
 	for _, list := range []client.ObjectList{&corev1.ServiceList{}, &policyv1.PodDisruptionBudgetList{}, &corev1.ConfigMapList{}} {
 		if err := s.c.DeleteAllOf(ctx, objectOf(list), client.InNamespace(namespace), owned); err != nil {
 			s.t.Fatalf("delete %T: %v", list, err)
 		}
 	}
-	if err := s.c.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(namespace), client.MatchingLabels{"app.kubernetes.io/name": "oss-operator"}); err != nil {
-		s.t.Fatal(err)
+	time.Sleep(10 * time.Second)
+	if left := s.ownedUIDs(owned); len(left) != 0 {
+		s.t.Fatalf("%s: %d objects still there with no operator running", name, len(left))
 	}
+	s.scaleOperator(1)
 	s.eventually(name+": Services, PDBs and ConfigMaps are back", recoverPod, func() bool {
 		var services corev1.ServiceList
 		var pdbs policyv1.PodDisruptionBudgetList
@@ -153,8 +173,56 @@ func objectsDeleted(s *suite, name string) {
 		}
 		return len(services.Items) == 3 && len(pdbs.Items) == 4 && len(cms.Items) >= 2
 	})
-	s.record(name, "objects recreated", time.Since(start))
+	for uid := range s.ownedUIDs(owned) {
+		if before[uid] {
+			s.t.Fatalf("%s: object %s was never deleted", name, uid)
+		}
+	}
+	s.record(name, "objects recreated by a new operator, from the delete", time.Since(start))
 	s.waitReady(name, recoverPod)
+}
+
+// ownedUIDs is the set of UIDs of the instance's Services, PDBs and
+// ConfigMaps.
+func (s *suite) ownedUIDs(owned client.MatchingLabels) map[types.UID]bool {
+	s.t.Helper()
+	uids := map[types.UID]bool{}
+	for _, list := range []client.ObjectList{&corev1.ServiceList{}, &policyv1.PodDisruptionBudgetList{}, &corev1.ConfigMapList{}} {
+		if err := s.c.List(context.Background(), list, client.InNamespace(namespace), owned); err != nil {
+			s.t.Fatal(err)
+		}
+		items, err := meta.ExtractList(list)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		for _, item := range items {
+			uids[item.(client.Object).GetUID()] = true
+		}
+	}
+	return uids
+}
+
+// scaleOperator sets the operator Deployment's replicas and, for zero,
+// waits until no operator Pod is left, terminating ones included.
+func (s *suite) scaleOperator(replicas int32) {
+	s.t.Helper()
+	ctx := context.Background()
+	s.eventually("operator scaled", time.Minute, func() bool {
+		var d appsv1.Deployment
+		if err := s.c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "oss-operator"}, &d); err != nil {
+			return false
+		}
+		d.Spec.Replicas = &replicas
+		return s.c.Update(ctx, &d) == nil
+	})
+	if replicas != 0 {
+		return
+	}
+	s.eventually("operator stopped", 2*time.Minute, func() bool {
+		var pods corev1.PodList
+		err := s.c.List(ctx, &pods, client.InNamespace(namespace), client.MatchingLabels{"app.kubernetes.io/name": "oss-operator"})
+		return err == nil && len(pods.Items) == 0
+	})
 }
 
 func objectOf(list client.ObjectList) client.Object {
@@ -333,7 +401,8 @@ func operatorKilledMidRollout(s *suite, name string) {
 		}
 		return false
 	})
-	if err := s.c.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(namespace), client.MatchingLabels{"app.kubernetes.io/name": "oss-operator"}); err != nil {
+	// No grace: the old operator must not finish the rollout on its way out.
+	if err := s.c.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(namespace), client.MatchingLabels{"app.kubernetes.io/name": "oss-operator"}, client.GracePeriodSeconds(0)); err != nil {
 		s.t.Fatal(err)
 	}
 	s.waitRolled(name, before, func(corev1.Pod) bool { return true })
