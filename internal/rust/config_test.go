@@ -126,8 +126,11 @@ func TestValidate(t *testing.T) {
 		"name with a digit first": {func(i *v1alpha2.OpenSearchServerless) { i.Name = "1st" }, "metadata.name"},
 		"name too long":           {func(i *v1alpha2.OpenSearchServerless) { i.Name = strings.Repeat("a", 43) }, "metadata.name"},
 		"longest name":            {func(i *v1alpha2.OpenSearchServerless) { i.Name = strings.Repeat("a", 42) }, ""},
-		"kubernetes membership":   {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Membership = v1alpha2.MembershipKubernetes }, "not supported"},
 		"no CPU":                  {func(i *v1alpha2.OpenSearchServerless) { delete(i.Spec.Search.Resources.Requests, corev1.ResourceCPU) }, "CPU request"},
+		"kubernetes membership":   {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Membership = v1alpha2.MembershipKubernetes }, ""},
+		"kubernetes membership without ingest": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.Membership, i.Spec.Ingest = v1alpha2.MembershipKubernetes, nil
+		}, "needs one"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

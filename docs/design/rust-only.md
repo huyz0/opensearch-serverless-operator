@@ -245,8 +245,30 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   for the Pods. `serverless.membership.provider`,
   `serverless.membership.kubernetes.service` and
   `serverless.membership.kubernetes.pod_name_is_node_id` are cluster settings
-  the node reads once at start, so the operator must persist them before the
-  first Pod boots; slice 5 designs that ordering.
+  the node reads once at start from the bucket's register, and nothing can
+  write them before a node runs. So the first Pods boot on the default
+  s3-lease provider; once an ingest Pod is ready the operator persists the
+  three settings with the instance's other cluster settings, records
+  `status.membership: kubernetes`, and that enters the revision, so every Pod
+  rolls once onto the kubernetes provider. The ServiceAccount, Role and
+  RoleBinding are created before any Pod and before that PUT, because a node
+  told to use the provider without access refuses to boot. A fleet mixing
+  providers during the roll is safe: the provider only adds hints to the
+  lease reads every node runs anyway. The provider gives faster discovery;
+  the code does not show it cutting lease reads, so it is not a cost saving.
+  Decision by two independent reviews, both for boot-then-roll over writing
+  the register from the operator (a second writer of the node's format), an
+  offline node subcommand run as a Job (a node change and a Job lifecycle to
+  save one roll of an empty fleet), or leaving it unsupported. Checked on k3s
+  with RustFS (provisional): the instance rolled once, the nodes log
+  `seam membership runs kubernetes`, and writes and searches work.
+  The image must be built with the node's `kubernetes` feature: on one
+  without it every rolled Pod refuses to boot (the crash message says why),
+  and recovery is a manual `PUT _cluster/settings` resetting the three keys
+  to null through a node that still runs. A lost `status.membership` (a
+  status rewrite or restore) rolls the fleet twice: back to the s3-lease
+  revision, then forward after the repeat PUT. kubernetes needs an ingest
+  pool; without one the operator refuses the spec.
 - **Deletion** removes Pods, Services, PDBs, ConfigMaps and the runtime
   ServiceAccount and Role. It never touches the bucket or the user's Secrets.
   The `<instance-uid>/` prefix stays in the bucket. Removing it is the

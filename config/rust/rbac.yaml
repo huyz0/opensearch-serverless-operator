@@ -29,6 +29,18 @@ rules:
   - apiGroups: [policy]
     resources: [poddisruptionbudgets]
     verbs: [get, list, watch, create, update, delete]
+  # Kubernetes membership: each instance's node ServiceAccount and a Role to
+  # read EndpointSlices. Created once, never changed; owner references remove
+  # them. Granting reads of EndpointSlices requires holding them.
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [get, create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, create]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
   # Uncached reads only: the operator never lists or watches Secrets.
   - apiGroups: [""]
     resources: [secrets]

@@ -260,9 +260,13 @@ type OpenSearchServerlessSpec struct {
 	// +required
 	Store Store `json:"store"`
 	// Membership selects how nodes find each other: s3-lease (the default,
-	// leases alone) or kubernetes (EndpointSlices of a headless Service).
+	// leases alone) or kubernetes (EndpointSlices of a headless Service, which
+	// needs an image built with the node's kubernetes feature and an ingest
+	// pool). With kubernetes, the first Pods boot on s3-lease and roll once
+	// after the provider's cluster settings are persisted.
+	// It cannot change: the provider is persisted in the bucket's cluster
+	// settings, and the operator never takes it back.
 	// +optional
-	// It cannot change: a rollout would mix providers in one fleet.
 	// +kubebuilder:validation:Enum=s3-lease;kubernetes
 	// +kubebuilder:default=s3-lease
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="membership cannot change"
@@ -406,6 +410,12 @@ type OpenSearchServerlessStatus struct {
 	Search *PoolStatus `json:"search,omitempty"`
 	// +optional
 	ClusterSettings *ClusterSettingsStatus `json:"clusterSettings,omitempty"`
+	// Membership is the provider persisted in cluster settings, set once the
+	// kubernetes provider's settings landed. Pods booted before that run the
+	// s3-lease provider, so it is part of the revision: they roll once.
+	// +optional
+	// +kubebuilder:validation:Enum=s3-lease;kubernetes
+	Membership string `json:"membership,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type

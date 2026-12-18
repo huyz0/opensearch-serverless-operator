@@ -78,19 +78,56 @@ func (h HTTPSettings) PutClusterSettings(ctx context.Context, baseURL string, ad
 	return nil
 }
 
+// membershipSettings are the cluster settings the kubernetes membership
+// provider needs. The node reads them once at start, so Pods booted before
+// they were persisted run the s3-lease provider until they roll.
+func membershipSettings(instance *v1alpha2.OpenSearchServerless) map[string]apiextensionsv1.JSON {
+	if instance.Spec.Membership != v1alpha2.MembershipKubernetes {
+		return nil
+	}
+	quoted := func(s string) apiextensionsv1.JSON {
+		raw, _ := json.Marshal(s) // a string always marshals
+		return apiextensionsv1.JSON{Raw: raw}
+	}
+	return map[string]apiextensionsv1.JSON{
+		"serverless.membership.provider":           quoted(v1alpha2.MembershipKubernetes),
+		"serverless.membership.kubernetes.service": quoted(PeerServiceName(instance)),
+		// node.name is the Pod name.
+		"serverless.membership.kubernetes.pod_name_is_node_id": {Raw: []byte("true")},
+	}
+}
+
+// wantedSettings are the cluster settings the operator persists: the spec's
+// and, with kubernetes membership, the provider's. The spec cannot name a
+// serverless.membership.* key, so the two never overlap.
+func wantedSettings(instance *v1alpha2.OpenSearchServerless) map[string]apiextensionsv1.JSON {
+	membership := membershipSettings(instance)
+	if membership == nil {
+		return instance.Spec.ClusterSettings
+	}
+	wanted := make(map[string]apiextensionsv1.JSON, len(instance.Spec.ClusterSettings)+len(membership))
+	for k, v := range instance.Spec.ClusterSettings {
+		wanted[k] = v
+	}
+	for k, v := range membership {
+		wanted[k] = v
+	}
+	return wanted
+}
+
 // clusterSettingsBody is the persistent update that makes the cluster match
-// the spec: every spec key with its value, and null for each key the operator
-// set before that the spec no longer names. It returns the keys the operator
+// wanted: every wanted key with its value, and null for each key the operator
+// set before that wanted no longer names. It returns the keys the operator
 // owns once the update is applied.
-func clusterSettingsBody(spec *v1alpha2.OpenSearchServerlessSpec, owned []string) ([]byte, []string) {
+func clusterSettingsBody(wanted map[string]apiextensionsv1.JSON, owned []string) ([]byte, []string) {
 	persistent := map[string]json.RawMessage{}
-	keys := make([]string, 0, len(spec.ClusterSettings))
-	for key, value := range spec.ClusterSettings {
+	keys := make([]string, 0, len(wanted))
+	for key, value := range wanted {
 		persistent[key] = json.RawMessage(value.Raw)
 		keys = append(keys, key)
 	}
 	for _, key := range owned {
-		if _, kept := spec.ClusterSettings[key]; !kept {
+		if _, kept := wanted[key]; !kept {
 			persistent[key] = json.RawMessage("null")
 		}
 	}
@@ -103,12 +140,12 @@ func clusterSettingsBody(spec *v1alpha2.OpenSearchServerlessSpec, owned []string
 }
 
 // settingsHash identifies a set of cluster settings.
-func settingsHash(spec *v1alpha2.OpenSearchServerlessSpec) string {
+func settingsHash(wanted map[string]apiextensionsv1.JSON) string {
 	h := sha256.New()
-	for _, key := range sortedKeys(spec.ClusterSettings) {
+	for _, key := range sortedKeys(wanted) {
 		h.Write([]byte(key))
 		h.Write([]byte{0})
-		h.Write(spec.ClusterSettings[key].Raw)
+		h.Write(wanted[key].Raw)
 		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
@@ -124,17 +161,18 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 	if applied == nil {
 		applied = &v1alpha2.ClusterSettingsStatus{}
 	}
-	hash := settingsHash(&instance.Spec)
+	wanted := wantedSettings(instance)
+	hash := settingsHash(wanted)
 	upToDate := applied.Hash == hash
 	for _, key := range applied.Keys {
-		if _, kept := instance.Spec.ClusterSettings[key]; !kept {
+		if _, kept := wanted[key]; !kept {
 			upToDate = false
 		}
 	}
 	if upToDate {
 		return 0, nil
 	}
-	if len(instance.Spec.ClusterSettings) == 0 && len(applied.Keys) == 0 {
+	if len(wanted) == 0 && len(applied.Keys) == 0 {
 		instance.Status.ClusterSettings = &v1alpha2.ClusterSettingsStatus{Generation: instance.Generation, Hash: hash}
 		r.setCondition(instance, ConditionClusterSettings, metav1.ConditionTrue, "NothingToApply", "spec.clusterSettings is empty")
 		return 0, nil
@@ -158,7 +196,7 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 		return settingsRetry - r.Now().Sub(last), nil
 	}
 	url := fmt.Sprintf("http://%s.%s.svc:%d", RoleServiceName(instance, v1alpha2.RoleIngest), instance.Namespace, httpPort)
-	body, keys := clusterSettingsBody(&instance.Spec, applied.Keys)
+	body, keys := clusterSettingsBody(wanted, applied.Keys)
 	// Own the union first: the old keys, which this PUT may reset, and the
 	// new ones, which it sets. A status write that fails here sends nothing.
 	union := map[string]bool{}
@@ -170,12 +208,11 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 		// new ones: reset the ones the spec dropped first, setting nothing.
 		var kept []string
 		for _, k := range applied.Keys {
-			if _, ok := instance.Spec.ClusterSettings[k]; ok {
+			if _, ok := wanted[k]; ok {
 				kept = append(kept, k)
 			}
 		}
-		resetOnly := &v1alpha2.OpenSearchServerlessSpec{}
-		resetBody, _ := clusterSettingsBody(resetOnly, droppedKeys(applied.Keys, instance.Spec.ClusterSettings))
+		resetBody, _ := clusterSettingsBody(nil, droppedKeys(applied.Keys, wanted))
 		if err := r.Settings.PutClusterSettings(ctx, url, admin, resetBody); err != nil {
 			r.settingsFailed(instance, err)
 			return settingsRetry, nil
@@ -199,6 +236,10 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 	}
 	delete(r.settingsFailedAt, instance.UID)
 	instance.Status.ClusterSettings = &v1alpha2.ClusterSettingsStatus{Generation: instance.Generation, Hash: hash, Keys: keys}
+	if membershipSettings(instance) != nil {
+		// The provider is persisted: the Pods roll once onto it.
+		instance.Status.Membership = instance.Spec.Membership
+	}
 	r.setCondition(instance, ConditionClusterSettings, metav1.ConditionTrue, "Applied",
 		fmt.Sprintf("%d settings persisted at generation %d", len(keys), instance.Generation))
 	return 0, nil

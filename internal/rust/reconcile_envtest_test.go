@@ -13,6 +13,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -594,5 +595,98 @@ func TestReconcileRunsSecurityWithAPinnedAdminSecret(t *testing.T) {
 	k.reconcile()
 	if k.instance().Status.Revision == first {
 		t.Fatal("a replaced admin Secret did not change the revision")
+	}
+}
+
+// Kubernetes membership: the node's access exists before any Pod, the first
+// Pods boot on the default provider, the provider's settings are persisted
+// through a ready ingest Pod, and then every Pod rolls once onto it.
+func TestReconcileRollsOnceOntoKubernetesMembership(t *testing.T) {
+	k := newCluster(t)
+	i := smallInstance()
+	i.Spec.Membership = v1alpha2.MembershipKubernetes
+	k.create(i)
+	k.reconcile()
+	ctx := context.Background()
+	key := client.ObjectKey{Namespace: "default", Name: "demo-node"}
+	var role rbacv1.Role
+	if err := k.c.Get(ctx, key, &role); err != nil || len(role.Rules) != 1 || role.Rules[0].Resources[0] != "endpointslices" {
+		t.Fatalf("Role %+v: %v", role.Rules, err)
+	}
+	var binding rbacv1.RoleBinding
+	if err := k.c.Get(ctx, key, &binding); err != nil || binding.Subjects[0].Name != "demo-node" {
+		t.Fatalf("RoleBinding: %v", err)
+	}
+	if err := k.c.Get(ctx, key, &corev1.ServiceAccount{}); err != nil {
+		t.Fatalf("ServiceAccount: %v", err)
+	}
+	for step := 0; step < 4; step++ {
+		k.reconcile()
+	}
+	first := k.instance().Status.Revision
+	pods := k.pods()
+	if len(pods) != 3 || pods[0].Spec.ServiceAccountName != "demo-node" || !*pods[0].Spec.AutomountServiceAccountToken {
+		t.Fatalf("%d Pods, account %q", len(pods), pods[0].Spec.ServiceAccountName)
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.reconcile()
+	if len(k.settings.bodies) != 1 || !strings.Contains(k.settings.bodies[0], `"serverless.membership.provider":"kubernetes"`) ||
+		!strings.Contains(k.settings.bodies[0], `"serverless.membership.kubernetes.service":"demo-transport"`) {
+		t.Fatalf("settings PUTs %v", k.settings.bodies)
+	}
+	// The next pass computes the revision with the provider persisted.
+	k.reconcile()
+	got := k.instance()
+	if got.Status.Membership != v1alpha2.MembershipKubernetes || got.Status.Revision == first {
+		t.Fatalf("membership %q, revision %s (was %s)", got.Status.Membership, got.Status.Revision, first)
+	}
+	if c := meta.FindStatusCondition(got.Status.Conditions, ConditionProgressing); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("no roll onto the provider: %+v", c)
+	}
+	// Drive the roll: new Pods turn ready, old ones go. It ends once, with
+	// every Pod at one revision and no further PUT.
+	settled := false
+	for step := 0; step < 60 && !settled; step++ {
+		k.reconcile()
+		k.readyAll(k.now.Add(-time.Minute))
+		c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionProgressing)
+		settled = c != nil && c.Status == metav1.ConditionFalse
+	}
+	final := k.instance().Status.Revision
+	if !settled || final != got.Status.Revision {
+		t.Fatalf("roll settled %v at %s, want %s", settled, final, got.Status.Revision)
+	}
+	for _, p := range k.pods() {
+		if p.Labels[LabelRevision] != final {
+			t.Fatalf("Pod %s at %s after the roll", p.Name, p.Labels[LabelRevision])
+		}
+	}
+	if len(k.settings.bodies) != 1 {
+		t.Fatalf("%d settings PUTs", len(k.settings.bodies))
+	}
+	// Access deleted out of band comes back on the next pass.
+	if err := k.c.Delete(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "demo-node", Namespace: "default"}}); err != nil {
+		t.Fatal(err)
+	}
+	k.reconcile()
+	if err := k.c.Get(ctx, key, &corev1.ServiceAccount{}); err != nil {
+		t.Fatalf("ServiceAccount not recreated: %v", err)
+	}
+}
+
+// A Role of the same name that is not this instance's is refused, not used.
+func TestReconcileRefusesAForeignMembershipRole(t *testing.T) {
+	k := newCluster(t)
+	if err := k.c.Create(context.Background(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "demo-node", Namespace: "default"}}); err != nil {
+		t.Fatal(err)
+	}
+	i := smallInstance()
+	i.Spec.Membership = v1alpha2.MembershipKubernetes
+	k.create(i)
+	if _, err := k.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: k.key}); err == nil || !strings.Contains(err.Error(), "not this instance's") {
+		t.Fatalf("error %v", err)
+	}
+	if len(k.pods()) != 0 {
+		t.Fatal("Pods created without membership access")
 	}
 }

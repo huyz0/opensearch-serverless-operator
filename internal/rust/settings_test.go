@@ -14,10 +14,10 @@ import (
 )
 
 func TestClusterSettingsBodySetsSpecKeysAndResetsDroppedOnes(t *testing.T) {
-	spec := &v1alpha2.OpenSearchServerlessSpec{ClusterSettings: map[string]apiextensionsv1.JSON{
+	wanted := map[string]apiextensionsv1.JSON{
 		"search.max_buckets": {Raw: []byte(`20000`)}, "a.list": {Raw: []byte(`["x","y"]`)},
-	}}
-	body, keys := clusterSettingsBody(spec, []string{"search.max_buckets", "old.key"})
+	}
+	body, keys := clusterSettingsBody(wanted, []string{"search.max_buckets", "old.key"})
 	want := `{"persistent":{"a.list":["x","y"],"old.key":null,"search.max_buckets":20000}}`
 	if string(body) != want {
 		t.Fatalf("body %s, want %s", body, want)
@@ -81,5 +81,27 @@ func TestHTTPSettingsSendsTheAdminCredentials(t *testing.T) {
 	}
 	if err := (HTTPSettings{}).PutClusterSettings(context.Background(), server.URL, nil, []byte(`{}`)); err == nil {
 		t.Fatal("no credentials accepted by a guarded node")
+	}
+}
+
+// Kubernetes membership adds the provider's settings to what is persisted;
+// s3-lease adds nothing, so its hash is what the spec alone gives.
+func TestWantedSettingsAddTheKubernetesProvider(t *testing.T) {
+	i := &v1alpha2.OpenSearchServerless{}
+	i.Name = "demo"
+	i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"a.b": {Raw: []byte(`1`)}}
+	i.Spec.Membership = v1alpha2.MembershipS3Lease
+	// The hash an s3-lease instance had before kubernetes membership existed.
+	if got := wantedSettings(i); len(got) != 1 || settingsHash(got) != "5f29b12d3ad4314c" {
+		t.Fatalf("s3-lease wants %v", got)
+	}
+	i.Spec.Membership = v1alpha2.MembershipKubernetes
+	body, keys := clusterSettingsBody(wantedSettings(i), nil)
+	want := `{"persistent":{"a.b":1,"serverless.membership.kubernetes.pod_name_is_node_id":true,"serverless.membership.kubernetes.service":"demo-transport","serverless.membership.provider":"kubernetes"}}`
+	if string(body) != want || len(keys) != 4 {
+		t.Fatalf("body %s keys %v", body, keys)
+	}
+	if len(i.Spec.ClusterSettings) != 1 {
+		t.Fatal("the spec's map was changed")
 	}
 }

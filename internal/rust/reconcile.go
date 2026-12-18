@@ -131,6 +131,11 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 	if err := r.pruneServicesAndPDBs(ctx, instance); err != nil {
 		return ctrl.Result{}, err
 	}
+	// Before any Pod and before the membership settings are persisted: a
+	// node told to use the kubernetes provider without access refuses to boot.
+	if err := r.ensureNodeAccess(ctx, instance); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	pods, err := r.pods(ctx, instance)
 	if err != nil {
