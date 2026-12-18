@@ -80,7 +80,10 @@ func (r *Reconciler) ensureNodeAccess(ctx context.Context, instance *v1alpha2.Op
 
 // restoreGrant puts back what an owned Role or RoleBinding grants when
 // someone edited it. A RoleBinding's roleRef cannot change in place, so a
-// binding to another Role is deleted and created again.
+// binding to another Role is deleted and created again; until the create
+// lands, a node that lists EndpointSlices gets 403 and retries. If the name
+// is taken again before the create, the error requeues the pass rather than
+// trusting a binding nobody checked.
 func (r *Reconciler) restoreGrant(ctx context.Context, have, want client.Object) error {
 	switch w := want.(type) {
 	case *rbacv1.Role:
@@ -97,7 +100,7 @@ func (r *Reconciler) restoreGrant(ctx context.Context, have, want client.Object)
 			if err := r.Delete(ctx, h, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
 				return err
 			}
-			return ignoreExists(r.Create(ctx, w))
+			return r.Create(ctx, w)
 		}
 		if reflect.DeepEqual(h.Subjects, w.Subjects) {
 			return nil

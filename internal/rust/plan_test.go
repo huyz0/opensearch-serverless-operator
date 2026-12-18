@@ -311,4 +311,7 @@ func TestPlanDrainsOneWriterAtATimeAcrossZones(t *testing.T) {
 	got = plan(i, pod("a1", "ingest", "a", "new", 1, 2), pod("a2", "ingest", "a", "new", 3, 4),
 		pod("newB", "ingest", "b", "new", 50, 51), deleting(pod("goneB", "ingest", "b", "old", 1, 2)))
 	expect(t, got, ActionWait, "WaitingForDrain", "")
+	if got.Zone != "b" {
+		t.Fatalf("scale-down waited on %s", got.Zone)
+	}
 }

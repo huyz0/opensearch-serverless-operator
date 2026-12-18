@@ -1025,3 +1025,35 @@ func TestReconcilePutsBackAnEditedMembershipGrant(t *testing.T) {
 		t.Fatalf("RoleBinding subjects %v not restored: %v", binding.Subjects, err)
 	}
 }
+
+func TestReconcileRebindsAMembershipBindingPointedElsewhere(t *testing.T) {
+	k := newCluster(t)
+	i := smallInstance()
+	i.Spec.Membership = v1alpha2.MembershipKubernetes
+	k.create(i)
+	k.reconcile()
+	ctx := context.Background()
+	key := client.ObjectKey{Namespace: "default", Name: "demo-node"}
+	var binding rbacv1.RoleBinding
+	if err := k.c.Get(ctx, key, &binding); err != nil {
+		t.Fatal(err)
+	}
+	want, oldUID := binding.RoleRef, binding.UID
+	if err := k.c.Delete(ctx, &binding); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := binding.DeepCopy()
+	elsewhere.ResourceVersion, elsewhere.UID = "", ""
+	elsewhere.RoleRef.Name = "someone-else"
+	if err := k.c.Create(ctx, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	k.now = k.now.Add(recheckEvery)
+	k.reconcile()
+	if err := k.c.Get(ctx, key, &binding); err != nil {
+		t.Fatal(err)
+	}
+	if binding.RoleRef != want || binding.UID == oldUID || binding.UID == elsewhere.UID {
+		t.Fatalf("RoleBinding roleRef %v (uid %s) not rebound to %v", binding.RoleRef, binding.UID, want)
+	}
+}

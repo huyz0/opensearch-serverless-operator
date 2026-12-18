@@ -458,7 +458,9 @@ func ownedBy(have, want metav1.Object) bool {
 }
 
 // withLabels is have with every label of want set to want's value, and
-// whether that changed anything. Labels other tools add are kept.
+// whether that changed anything. Labels other tools add are kept, and so is
+// a label the operator once set and no longer sets: it cannot tell the two
+// apart.
 func withLabels(have, want map[string]string) (map[string]string, bool) {
 	changed := false
 	for k, v := range want {

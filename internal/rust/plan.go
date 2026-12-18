@@ -213,7 +213,8 @@ func (g Group) pick(pods []*corev1.Pod, now time.Time, newest bool) *corev1.Pod 
 // is. A Pod is removed only while the group keeps minServing settled Pods
 // without it, and never while another Pod of the group is still draining.
 // Ingest groups roll one at a time and first, and the search groups start
-// only once no writer is draining; search groups then roll side by side,
+// only once no writer is draining, and no writer group scales down while
+// another drains; search groups then roll side by side,
 // each with at most one Pod in flight, so a pass makes the first change any
 // of them is ready for. A group whose new Pod cannot be scheduled, such as
 // one in a zone with no node left, does not hold the groups after it: that
