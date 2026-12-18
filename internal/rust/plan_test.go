@@ -244,13 +244,47 @@ func TestPlanRollsSearchZonesSideBySide(t *testing.T) {
 }
 
 func TestPlanKeepsEachSearchZoneAtItsFloor(t *testing.T) {
-	i := planInstance(map[string]map[string]v1alpha2.Zone{"search": {"a": {Replicas: 1, MinServing: 1}, "b": {Replicas: 1, MinServing: 1}}})
-	// Zone a holds two Pods but only the outdated one serves: it waits at its
-	// floor, and zone b still moves.
-	got := plan(i, pod("oldA", "search", "a", "old", 1, 2), pod("newA", "search", "a", "new", 50, -1), pod("oldB", "search", "b", "old", 1, 2))
+	i := planInstance(map[string]map[string]v1alpha2.Zone{"search": {"a": {Replicas: 3, MinServing: 3}, "b": {Replicas: 1, MinServing: 1}}})
+	// Zone a has two settled Pods, below its floor of three without any
+	// victim: it waits at its floor, and zone b still moves.
+	got := plan(i, pod("oldA1", "search", "a", "old", 1, 2), pod("oldA2", "search", "a", "old", 3, -1), pod("oldA3", "search", "a", "old", 4, -1),
+		pod("newA", "search", "a", "new", 50, 51), pod("oldB", "search", "b", "old", 1, 2))
 	expect(t, got, ActionCreate, "RolloutSurge", "")
 	if got.Zone != "b" {
 		t.Fatalf("acted in %s", got.Zone)
+	}
+	got = plan(i, pod("oldA1", "search", "a", "old", 1, 2), pod("oldA2", "search", "a", "old", 3, -1), pod("oldA3", "search", "a", "old", 4, -1),
+		pod("newA", "search", "a", "new", 50, 51), pod("oldB", "search", "b", "old", 1, 2), justReady(pod("newB", "search", "b", "new", 50, 51)))
+	expect(t, got, ActionWait, "WaitingForFloor", "")
+	if got.Zone != "a" {
+		t.Fatalf("waited in %s", got.Zone)
+	}
+}
+
+func TestPlanRollsASearchZoneBesideOneWithNoNode(t *testing.T) {
+	i := planInstance(map[string]map[string]v1alpha2.Zone{"search": {"a": {Replicas: 1, MinServing: 1}, "b": {Replicas: 1, MinServing: 1}}})
+	// Zone a's surge Pod cannot be scheduled and its retired Pod still
+	// drains there: zone a waits on its own drain, zone b rolls regardless.
+	got := plan(i, deleting(pod("goneA", "search", "a", "old", 1, 2)), pod("oldA", "search", "a", "old", 2, 3),
+		unscheduled(pod("newA", "search", "a", "new", 50, -1)), pod("oldB", "search", "b", "old", 1, 2))
+	expect(t, got, ActionCreate, "RolloutSurge", "")
+	if got.Zone != "b" {
+		t.Fatalf("acted in %s", got.Zone)
+	}
+	got = plan(i, pod("oldA", "search", "a", "old", 2, 3), unscheduled(pod("newA", "search", "a", "new", 50, -1)), pod("oldB", "search", "b", "old", 1, 2))
+	expect(t, got, ActionCreate, "RolloutSurge", "")
+	if got.Zone != "b" {
+		t.Fatalf("acted in %s", got.Zone)
+	}
+}
+
+func TestPlanRollsWritersOfARemovedZoneBeforeReaders(t *testing.T) {
+	i := planInstance(map[string]map[string]v1alpha2.Zone{"ingest": {"a": {Replicas: 1, MinServing: 1}}, "search": {"a": {Replicas: 1, MinServing: 1}}})
+	// Ingest zone c left the spec; its writer still drains.
+	got := plan(i, pod("i1", "ingest", "a", "new", 50, 51), deleting(pod("ic", "ingest", "c", "old", 1, 2)), pod("s1", "search", "a", "old", 1, 2))
+	expect(t, got, ActionWait, "WaitingForDrain", "")
+	if got.Role != "ingest" {
+		t.Fatalf("waited on %s", got.Role)
 	}
 }
 

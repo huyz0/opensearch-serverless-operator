@@ -5,8 +5,9 @@
 `spec.ingest` and `spec.search` are pools. Each lists its zones by the exact
 `topology.kubernetes.io/zone` value, with `replicas` and `minServing`. The
 operator keeps a disruption budget per zone at `minServing` and never removes
-a Pod that would leave a zone below it. Ingest Pods roll before search Pods,
-and a group finishes draining before the next one starts.
+a Pod that would leave a zone below it. Ingest Pods roll first, one at a
+time; once no writer is draining, the search zones roll side by side, one
+Pod in flight per zone.
 
 ## Configuration
 

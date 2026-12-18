@@ -76,6 +76,11 @@ func Groups(instance *v1alpha2.OpenSearchServerless, pods []*corev1.Pod) []Group
 		add(k, v1alpha2.Zone{}, defaultMinReady)
 		byKey[k].Pods = append(byKey[k].Pods, pod)
 	}
+	// Groups of zones no longer in the spec come after the spec's; keep
+	// every ingest group before every search group all the same.
+	sort.SliceStable(order, func(i, j int) bool {
+		return order[i].role == v1alpha2.RoleIngest && order[j].role != v1alpha2.RoleIngest
+	})
 	groups := make([]Group, 0, len(order))
 	for _, k := range order {
 		g := byKey[k]

@@ -522,7 +522,11 @@ is ready for and waits only when every one of them is waiting. Ingest keeps
 rolling one Pod at a time and first, and the search zones start only once no
 writer is draining. Each zone keeps its surge-then-retire order, its
 `minServing` floor and its one-drain rule, so no zone has fewer settled Pods
-than before; a zone with no schedulable node stands aside as before.
+than before; a zone with no schedulable node stands aside as before. That
+includes an ingest zone: when a writer's surge Pod cannot be scheduled, the
+search zones roll while that zone still has outdated writers. Groups of zones
+removed from the spec keep their role's place: every ingest group comes
+before every search group.
 
 Decision (two independent reviews, both chose this over keeping rollouts
 serial or adding a surge field now): readers hold no shards, so parallel
