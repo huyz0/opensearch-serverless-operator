@@ -12,7 +12,10 @@ func TestParse(t *testing.T) {
 	if err != nil || o.watchNamespace != "from-env" || o.leaderElection {
 		t.Fatalf("parse: %+v %v", o, err)
 	}
-	if o, _ := parse([]string{"--watch-namespace=ns"}); o.watchNamespace != "ns" {
-		t.Fatalf("flag ignored: %+v", o)
+	if o, _ := parse([]string{"--watch-namespace=ns"}); o.watchNamespace != "ns" || o.workers != 4 {
+		t.Fatalf("flag ignored or default wrong: %+v", o)
+	}
+	if _, err := parse([]string{"--workers=0"}); err == nil {
+		t.Fatal("zero workers accepted")
 	}
 }

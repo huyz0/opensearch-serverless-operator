@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
@@ -34,19 +35,17 @@ type Reconciler struct {
 	client.Client
 	// Settings persists spec.clusterSettings; SetupWithManager defaults it.
 	Settings SettingsClient
-	// settingsFailedAt holds back the next PUT after a failure. One worker
-	// reconciles, so it needs no lock.
-	settingsFailedAt map[types.UID]time.Time
-	// adminChecked is, per instance, the admin Secret UID whose password was
-	// checked against its hash. The Secret is immutable, so one bcrypt
-	// comparison per UID is enough.
-	adminChecked map[types.UID]types.UID
+	// memo is what passes remember per instance.
+	memo memo
 	// Direct reads around the cache: Secrets, so the operator needs get on
-	// Secrets and never list or watch, and the Pods a pass plans from, so a
-	// Pod it created a moment ago is never missing from the plan.
+	// Secrets and never list or watch; the Pods a pass plans from while the
+	// cache does not yet show its last Pod change; and an object a create
+	// found already there, which the label-filtered cache may not hold.
 	Direct client.Reader
 	// Now is the clock; tests replace it.
 	Now func() time.Time
+	// Workers is how many instances are reconciled at once; 0 means 1.
+	Workers int
 }
 
 // SetupWithManager registers the reconciler and the objects it owns.
@@ -60,7 +59,12 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Settings == nil {
 		r.Settings = HTTPSettings{}
 	}
+	workers := r.Workers
+	if workers < 1 {
+		workers = 1
+	}
 	return ctrl.NewControllerManagedBy(mgr).
+		WithOptions(controller.Options{MaxConcurrentReconciles: workers}).
 		For(&v1alpha2.OpenSearchServerless{}).
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.Service{}).
@@ -73,11 +77,13 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
 	var instance v1alpha2.OpenSearchServerless
 	if err := r.Get(ctx, request.NamespacedName, &instance); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.memo.forget(request.NamespacedName)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if instance.DeletionTimestamp != nil {
-		delete(r.settingsFailedAt, instance.UID)
-		delete(r.adminChecked, instance.UID)
+		r.memo.forget(request.NamespacedName)
 		// Owner references remove every object; the bucket is never touched.
 		return ctrl.Result{}, nil
 	}
@@ -100,17 +106,13 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		r.setReady(instance, metav1.ConditionFalse, "InvalidSpec", err.Error())
 		return ctrl.Result{}, nil
 	}
-	credentials, admin, err := r.pinnedSecrets(ctx, instance)
+	credentials, admin, readNow, err := r.pinnedSecrets(ctx, instance)
 	if err != nil {
 		r.setReady(instance, metav1.ConditionFalse, "CredentialsUnavailable", err.Error())
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	instance.Status.CredentialsUID = credentials
-	pins := credentials
-	if admin != nil {
-		pins += "," + admin.uid
-	}
-	revision := Revision(instance, pins)
+	revision := Revision(instance, pins(credentials, admin))
 	instance.Status.Revision = revision
 
 	for _, role := range instance.Spec.Roles() {
@@ -137,13 +139,37 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		return ctrl.Result{}, err
 	}
 
-	pods, err := r.pods(ctx, instance)
+	// Plan from the cache; a pass that would change a Pod plans again from
+	// a direct read and makes the change that one calls for, so a cache
+	// however far behind never creates or deletes a Pod by itself.
+	pods, err := r.listPods(ctx, r.Client, instance)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	now := r.Now()
 	groups := Groups(instance, pods)
 	action := Plan(groups, revision, now)
+	if action.Kind == ActionCreate || action.Kind == ActionDelete {
+		if pods, err = r.listPods(ctx, r.Direct, instance); err != nil {
+			return ctrl.Result{}, err
+		}
+		groups = Groups(instance, pods)
+		action = Plan(groups, revision, now)
+	}
+	if action.Kind == ActionCreate && !readNow {
+		// A new Pod reads the pinned Secrets by name: unless this pass read
+		// them, make sure they are still the ones the revision is from.
+		fresh, freshAdmin, err := r.readPinnedSecrets(ctx, instance)
+		if err != nil {
+			r.forgetPins(instance)
+			r.setReady(instance, metav1.ConditionFalse, "CredentialsUnavailable", err.Error())
+			return ctrl.Result{RequeueAfter: time.Minute}, nil
+		}
+		if pins(fresh, freshAdmin) != pins(credentials, admin) {
+			r.forgetPins(instance)
+			return ctrl.Result{Requeue: true}, nil
+		}
+	}
 	r.recordStatus(instance, groups, revision, action, now)
 	if err := r.collectConfigMaps(ctx, instance, revision, pods); err != nil {
 		return ctrl.Result{}, err
@@ -167,6 +193,9 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 	case ActionCreate:
 		pod := NodePod(instance, action.Role, action.Zone, revision)
 		if err := r.Create(ctx, pod); err != nil {
+			// A ServiceAccount the Pod needs may be gone: check it again on
+			// the next pass rather than after recheckEvery.
+			r.forgetPins(instance)
 			return ctrl.Result{}, fmt.Errorf("create %s Pod in %s: %w", action.Role, action.Zone, err)
 		}
 		logger.Info("created node Pod", "pod", pod.Name, "role", action.Role, "zone", action.Zone, "reason", action.Reason)
@@ -195,7 +224,30 @@ type adminCredentials struct{ uid, user, password string }
 // and, with security on, the admin's, and returns their UIDs. Both must be
 // immutable: the UIDs are part of the revision, so a replaced Secret rolls
 // the Pods, and an edited one could not.
-func (r *Reconciler) pinnedSecrets(ctx context.Context, instance *v1alpha2.OpenSearchServerless) (string, *adminCredentials, error) {
+// It also reports whether it read them in this call rather than recalling
+// them from a read less than recheckEvery ago.
+func (r *Reconciler) pinnedSecrets(ctx context.Context, instance *v1alpha2.OpenSearchServerless) (string, *adminCredentials, bool, error) {
+	var cached *pinned
+	now := r.Now()
+	r.memo.with(instance, func(im *instanceMemo) {
+		if im.secrets != nil && im.secretsGeneration == instance.Generation && now.Before(im.secretsAt.Add(recheckEvery)) {
+			cached = im.secrets
+		}
+	})
+	if cached != nil {
+		return cached.credentials, cached.admin, false, nil
+	}
+	credentials, admin, err := r.readPinnedSecrets(ctx, instance)
+	if err == nil {
+		r.memo.with(instance, func(im *instanceMemo) {
+			im.secrets, im.secretsAt, im.secretsGeneration = &pinned{credentials: credentials, admin: admin}, now, instance.Generation
+		})
+	}
+	return credentials, admin, true, err
+}
+
+// readPinnedSecrets reads and checks the pinned Secrets.
+func (r *Reconciler) readPinnedSecrets(ctx context.Context, instance *v1alpha2.OpenSearchServerless) (string, *adminCredentials, error) {
 	s3, err := r.immutableSecret(ctx, instance.Namespace, "credentials", instance.Spec.Store.S3.CredentialsSecretRef.Name, "access-key-id", "secret-access-key")
 	if err != nil {
 		return "", nil, err
@@ -207,16 +259,15 @@ func (r *Reconciler) pinnedSecrets(ctx context.Context, instance *v1alpha2.OpenS
 	if err != nil {
 		return "", nil, err
 	}
-	if r.adminChecked[instance.UID] != admin.UID {
+	checked := false
+	r.memo.with(instance, func(im *instanceMemo) { checked = im.adminChecked == admin.UID })
+	if !checked {
 		// A password that does not match the hash would leave every new Pod
 		// unready behind a 401 with nothing pointing at the Secret.
 		if bcrypt.CompareHashAndPassword(admin.Data["password-hash"], admin.Data["password"]) != nil {
 			return "", nil, fmt.Errorf("admin Secret %s: password does not match password-hash", admin.Name)
 		}
-		if r.adminChecked == nil {
-			r.adminChecked = map[types.UID]types.UID{}
-		}
-		r.adminChecked[instance.UID] = admin.UID
+		r.memo.with(instance, func(im *instanceMemo) { im.adminChecked = admin.UID })
 	}
 	return string(s3.UID), &adminCredentials{uid: string(admin.UID), user: string(admin.Data["username"]), password: string(admin.Data["password"])}, nil
 }
@@ -237,9 +288,25 @@ func (r *Reconciler) immutableSecret(ctx context.Context, namespace, what, name 
 	return &secret, nil
 }
 
-func (r *Reconciler) pods(ctx context.Context, instance *v1alpha2.OpenSearchServerless) ([]*corev1.Pod, error) {
+// pins identifies the pinned Secrets a revision is computed from.
+func pins(credentials string, admin *adminCredentials) string {
+	if admin == nil {
+		return credentials
+	}
+	return credentials + "," + admin.uid
+}
+
+// forgetPins makes the next pass re-read the pinned Secrets and the node's
+// membership access.
+func (r *Reconciler) forgetPins(instance *v1alpha2.OpenSearchServerless) {
+	r.memo.with(instance, func(im *instanceMemo) { im.secrets, im.accessAt = nil, time.Time{} })
+}
+
+// listPods reads the instance's node Pods from reader: the cache, or the
+// API server directly.
+func (r *Reconciler) listPods(ctx context.Context, reader client.Reader, instance *v1alpha2.OpenSearchServerless) ([]*corev1.Pod, error) {
 	var list corev1.PodList
-	if err := r.Direct.List(ctx, &list, client.InNamespace(instance.Namespace), client.MatchingLabels{LabelUID: string(instance.UID)}); err != nil {
+	if err := reader.List(ctx, &list, client.InNamespace(instance.Namespace), client.MatchingLabels{LabelUID: string(instance.UID)}); err != nil {
 		return nil, err
 	}
 	var pods []*corev1.Pod
@@ -256,13 +323,20 @@ func (r *Reconciler) ensureConfigMap(ctx context.Context, want *corev1.ConfigMap
 	var have corev1.ConfigMap
 	err := r.Get(ctx, client.ObjectKeyFromObject(want), &have)
 	if apierrors.IsNotFound(err) {
-		return ignoreExists(r.Create(ctx, want))
-	}
-	if err != nil {
+		if err = r.createOrRead(ctx, want, &have); err != nil || have.UID == "" {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
 	if !ownedBy(&have, want) || have.Data["opensearch.yml"] != want.Data["opensearch.yml"] {
 		return fmt.Errorf("ConfigMap %s exists and is not this instance's rendered file", want.Name)
+	}
+	if !equalStrings(have.Labels, want.Labels) {
+		// Without them the cache cannot see it; labels stay editable on an
+		// immutable ConfigMap.
+		have.Labels = want.Labels
+		return r.Update(ctx, &have)
 	}
 	return nil
 }
@@ -334,9 +408,10 @@ func (r *Reconciler) applyService(ctx context.Context, want *corev1.Service) err
 	var have corev1.Service
 	err := r.Get(ctx, client.ObjectKeyFromObject(want), &have)
 	if apierrors.IsNotFound(err) {
-		return ignoreExists(r.Create(ctx, want))
-	}
-	if err != nil {
+		if err = r.createOrRead(ctx, want, &have); err != nil || have.UID == "" {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
 	if !ownedBy(&have, want) {
@@ -356,19 +431,21 @@ func (r *Reconciler) applyPDB(ctx context.Context, want *policyv1.PodDisruptionB
 	var have policyv1.PodDisruptionBudget
 	err := r.Get(ctx, client.ObjectKeyFromObject(want), &have)
 	if apierrors.IsNotFound(err) {
-		return ignoreExists(r.Create(ctx, want))
-	}
-	if err != nil {
+		if err = r.createOrRead(ctx, want, &have); err != nil || have.UID == "" {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
 	if !ownedBy(&have, want) {
 		return fmt.Errorf("PodDisruptionBudget %s exists and is not owned by this instance", want.Name)
 	}
 	if have.Spec.MinAvailable != nil && *have.Spec.MinAvailable == *want.Spec.MinAvailable &&
-		have.Spec.Selector != nil && equalStrings(have.Spec.Selector.MatchLabels, want.Spec.Selector.MatchLabels) {
+		have.Spec.Selector != nil && equalStrings(have.Spec.Selector.MatchLabels, want.Spec.Selector.MatchLabels) &&
+		equalStrings(have.Labels, want.Labels) {
 		return nil
 	}
-	have.Spec.MinAvailable, have.Spec.Selector = want.Spec.MinAvailable, want.Spec.Selector
+	have.Spec.MinAvailable, have.Spec.Selector, have.Labels = want.Spec.MinAvailable, want.Spec.Selector, want.Labels
 	return r.Update(ctx, &have)
 }
 
@@ -481,4 +558,16 @@ func ignoreExists(err error) error {
 		return nil
 	}
 	return err
+}
+
+// createOrRead creates want. If an object of that name is already there,
+// which the label-filtered cache does not show when someone else made it,
+// it reads that object into have, directly, for the caller to check; after
+// a create that succeeded, have stays empty.
+func (r *Reconciler) createOrRead(ctx context.Context, want, have client.Object) error {
+	err := r.Create(ctx, want)
+	if !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	return r.Direct.Get(ctx, client.ObjectKeyFromObject(want), have)
 }

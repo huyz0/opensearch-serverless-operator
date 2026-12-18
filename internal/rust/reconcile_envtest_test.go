@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 
 // fakeSettings records each PUT _cluster/settings and fails while fail is set.
 type fakeSettings struct {
+	mu           sync.Mutex
 	urls, bodies []string
 	admins       []*adminCredentials
 	fail         error
@@ -37,6 +39,8 @@ type fakeSettings struct {
 }
 
 func (f *fakeSettings) PutClusterSettings(_ context.Context, url string, admin *adminCredentials, body []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.admins = append(f.admins, admin)
 	f.urls = append(f.urls, url)
 	f.bodies = append(f.bodies, string(body))
@@ -592,6 +596,7 @@ func TestReconcileRunsSecurityWithAPinnedAdminSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	k.secret("admin", true, admin)
+	k.now = k.now.Add(recheckEvery) // Secrets are re-read every recheckEvery
 	k.reconcile()
 	if k.instance().Status.Revision == first {
 		t.Fatal("a replaced admin Secret did not change the revision")
@@ -664,10 +669,11 @@ func TestReconcileRollsOnceOntoKubernetesMembership(t *testing.T) {
 	if len(k.settings.bodies) != 1 {
 		t.Fatalf("%d settings PUTs", len(k.settings.bodies))
 	}
-	// Access deleted out of band comes back on the next pass.
+	// Access deleted out of band comes back within recheckEvery.
 	if err := k.c.Delete(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "demo-node", Namespace: "default"}}); err != nil {
 		t.Fatal(err)
 	}
+	k.now = k.now.Add(recheckEvery)
 	k.reconcile()
 	if err := k.c.Get(ctx, key, &corev1.ServiceAccount{}); err != nil {
 		t.Fatalf("ServiceAccount not recreated: %v", err)
@@ -919,5 +925,34 @@ func TestReconcileRollsTheLiveZoneWhileAnotherHasNoNode(t *testing.T) {
 		if !deadZone(p) && p.Labels[LabelRevision] != revision {
 			t.Fatalf("Pod %s in %s still at %s while zone-a's search nodes are down", p.Name, p.Labels[LabelZone], p.Labels[LabelRevision])
 		}
+	}
+}
+
+func TestReconcileForgetsADeletedInstance(t *testing.T) {
+	k := readyInstance(t)
+	if k.r.memo.size() != 1 {
+		t.Fatalf("remembered %d instances; want 1", k.r.memo.size())
+	}
+	// No finalizer: the instance is gone before any pass sees it deleting.
+	if err := k.c.Delete(context.Background(), k.instance()); err != nil {
+		t.Fatal(err)
+	}
+	k.reconcile()
+	if k.r.memo.size() != 0 {
+		t.Fatalf("remembered %d instances after deletion; want 0", k.r.memo.size())
+	}
+}
+
+func TestReconcileForgetsAnInstanceRecreatedUnderItsName(t *testing.T) {
+	k := readyInstance(t)
+	if err := k.c.Delete(context.Background(), k.instance()); err != nil {
+		t.Fatal(err)
+	}
+	k.create(smallInstance())
+	// envtest runs no garbage collector, so the old instance's Services are
+	// still there and the pass stops at them, after reading the Secrets.
+	_, _ = k.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: k.key})
+	if k.r.memo.size() != 1 {
+		t.Fatalf("remembered %d instances; want only the new one", k.r.memo.size())
 	}
 }

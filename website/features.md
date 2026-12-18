@@ -5,8 +5,9 @@
 `spec.ingest` and `spec.search` are pools. Each lists its zones by the exact
 `topology.kubernetes.io/zone` value, with `replicas` and `minServing`. The
 operator keeps a disruption budget per zone at `minServing` and never removes
-a Pod that would leave a zone below it. Ingest Pods roll before search Pods,
-and a group finishes draining before the next one starts.
+a Pod that would leave a zone below it. Ingest Pods roll first, one at a
+time; once no writer is draining, the search zones roll side by side, one
+Pod in flight per zone.
 
 ## Configuration
 
@@ -17,7 +18,8 @@ and a group finishes draining before the next one starts.
   roll Pods; removing a key resets it.
 - `files` mounts Secrets and ConfigMaps under `/etc/oss-files/<name>`.
 - Any change to the node's file, image or pinned Secrets makes a new
-  revision and replaces Pods one at a time.
+  revision and replaces Pods: writers one at a time, then each search zone
+  side by side with one Pod in flight.
 
 ## Node features
 

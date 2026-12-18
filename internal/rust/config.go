@@ -110,13 +110,14 @@ func Validate(instance *v1alpha2.OpenSearchServerless) error {
 		}
 		keys := sortedKeys(settings)
 		env := podEnvNames(spec)
-		for i, key := range keys {
+		for _, key := range keys {
 			if strings.HasPrefix(key, "serverless.node.") && !knownNodeSettings[key] {
 				return fmt.Errorf("%s: %s is not a node setting of this oss-node; put cluster settings in clusterSettings", role, key)
 			}
-			// Sorted keys put a group's members right after the group's own key.
-			if i+1 < len(keys) && strings.HasPrefix(keys[i+1], key+".") {
-				return fmt.Errorf("%s: %s is both a value and a group of settings (%s)", role, key, keys[i+1])
+			// A group's members sort together, from key+"." on; keys such as
+			// key+"-x" can sort between the key and them.
+			if j := sort.SearchStrings(keys, key+"."); j < len(keys) && strings.HasPrefix(keys[j], key+".") {
+				return fmt.Errorf("%s: %s is both a value and a group of settings (%s)", role, key, keys[j])
 			}
 			if err := checkPlaceholders(settings[key], env); err != nil {
 				return fmt.Errorf("%s: setting %s: %w", role, key, err)

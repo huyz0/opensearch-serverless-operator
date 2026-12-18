@@ -19,10 +19,14 @@ rules:
   - apiGroups: [serverless.opensearch.org]
     resources: [opensearchserverlesses/finalizers]
     verbs: [update]
-  # Pods and ConfigMaps are created and deleted, never changed.
+  # Pods are created and deleted, never changed. A ConfigMap's data never
+  # changes; its labels are restored if someone removes them.
   - apiGroups: [""]
-    resources: [pods, configmaps]
+    resources: [pods]
     verbs: [get, list, watch, create, delete]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch, create, update, delete]
   - apiGroups: [""]
     resources: [services]
     verbs: [get, list, watch, create, update, delete]
