@@ -16,11 +16,12 @@ const crashMessageBytes = 300
 // more users can read than can read Pod logs.
 const nodeRefusalPrefix = "opensearch-serverless node:"
 
-// crashing describes the first unready Pod at the revision whose node is
-// crash-looping now: its container is waiting to restart or has just exited,
-// after a non-zero exit. It returns "" when none is. A node that refuses its
-// configuration exits at boot, and without this the instance would only
-// report that it waits for the Pod.
+// crashing describes the first unready Pod at the revision that cannot
+// start or keeps failing: one the scheduler found no node for, one whose
+// image or Secret the kubelet cannot get, or one whose node or plugin copy is
+// crash-looping (waiting to restart or just exited after a non-zero exit).
+// It returns "" when none is. Without this the instance would only report
+// that it waits for the Pod.
 func crashing(groups []Group, revision string) string {
 	for _, g := range groups {
 		for _, pod := range g.live() {
@@ -30,7 +31,16 @@ func crashing(groups []Group, revision string) string {
 			if _, ready := readySince(pod); ready {
 				continue
 			}
-			for _, c := range pod.Status.ContainerStatuses {
+			for _, c := range pod.Status.Conditions {
+				if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable {
+					return "Pod " + pod.Name + " cannot be scheduled: " + clean(c.Message)
+				}
+			}
+			statuses := append(append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...), pod.Status.ContainerStatuses...)
+			for _, c := range statuses {
+				if w := c.State.Waiting; w != nil && cannotStart[w.Reason] {
+					return "Pod " + pod.Name + " cannot start: " + w.Reason + ": " + clean(w.Message)
+				}
 				if message := crashLoop(c); message != "" {
 					return "Pod " + pod.Name + " " + message
 				}
@@ -38,6 +48,14 @@ func crashing(groups []Group, revision string) string {
 		}
 	}
 	return ""
+}
+
+// cannotStart are the kubelet's waiting reasons that do not clear by
+// themselves: the image does not pull or the container cannot be created,
+// as with a Secret or key that is missing.
+var cannotStart = map[string]bool{
+	"ErrImagePull": true, "ImagePullBackOff": true, "InvalidImageName": true,
+	"CreateContainerConfigError": true, "CreateContainerError": true, "RunContainerError": true,
 }
 
 // crashLoop describes a container that is down now after a failed run, or "".
@@ -71,14 +89,19 @@ func refusal(out string) string {
 	if !strings.HasPrefix(line, nodeRefusalPrefix) {
 		return ""
 	}
-	line = strings.Map(func(r rune) rune {
+	return clean(line)
+}
+
+// clean drops control characters and cuts text to crashMessageBytes.
+func clean(text string) string {
+	text = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
 		}
 		return r
-	}, line)
-	if len(line) > crashMessageBytes {
-		line = strings.ToValidUTF8(line[:crashMessageBytes], "") + "..."
+	}, text)
+	if len(text) > crashMessageBytes {
+		text = strings.ToValidUTF8(text[:crashMessageBytes], "") + "..."
 	}
-	return line
+	return text
 }

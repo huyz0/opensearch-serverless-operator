@@ -231,7 +231,7 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 			SecurityContext:               &corev1.PodSecurityContext{RunAsNonRoot: &nonRoot, RunAsUser: &user, RunAsGroup: &user, FSGroup: &user, SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
 			Affinity:                      affinity,
 			NodeSelector:                  pool.NodeSelector,
-			Tolerations:                   pool.Tolerations,
+			Tolerations:                   nodeTolerations(pool.Tolerations),
 			ServiceAccountName:            account,
 			AutomountServiceAccountToken:  &mountToken,
 			Volumes:                       volumes,
@@ -246,6 +246,8 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 				Resources:      pool.Resources,
 				VolumeMounts:   mounts,
 				ReadinessProbe: readinessProbe(spec),
+				StartupProbe:   liveProbe(5, 120),
+				LivenessProbe:  liveProbe(10, 6),
 				// The node reports a refused configuration on stderr and exits;
 				// the log tail becomes the termination message the status shows.
 				TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
@@ -323,6 +325,48 @@ func podArgs(zone string) []string {
 		args[i] = "-E" + key + "=" + values[i]
 	}
 	return args
+}
+
+// lostNodeSeconds is how long a Pod stays bound to a node that stopped
+// reporting before it is evicted and replaced. The API server's default is
+// 300 s; a node here holds nothing but caches, so a minute is enough to ride
+// out a brief blip without leaving a zone short for five.
+const lostNodeSeconds = int64(60)
+
+// liveKillGrace is the grace a probe kill gives a silent node.
+const liveKillGrace = int64(10)
+
+// nodeTolerations is the pool's tolerations plus the not-ready and
+// unreachable ones with lostNodeSeconds, for whichever of the two the pool
+// does not set itself.
+func nodeTolerations(pool []corev1.Toleration) []corev1.Toleration {
+	out := append([]corev1.Toleration{}, pool...)
+	for _, key := range []string{corev1.TaintNodeNotReady, corev1.TaintNodeUnreachable} {
+		set := false
+		for _, t := range pool {
+			if t.Key == key {
+				set = true
+			}
+		}
+		if !set {
+			seconds := lostNodeSeconds
+			out = append(out, corev1.Toleration{Key: key, Operator: corev1.TolerationOpExists,
+				Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &seconds})
+		}
+	}
+	return out
+}
+
+// liveProbe runs the helper's live check, which passes on any answer from
+// the node: the startup probe allows period*failures for boot, and liveness
+// restarts a node that stays silent for period*failures after it. The
+// timeout covers the helper's own 4 s call. A node killed for silence cannot
+// drain, so the kill waits liveKillGrace, not the Pod's drain grace, which
+// the drain hook would otherwise spend waiting on the silent node.
+func liveProbe(period, failures int32) *corev1.Probe {
+	grace := liveKillGrace
+	return &corev1.Probe{PeriodSeconds: period, TimeoutSeconds: 6, FailureThreshold: failures, TerminationGracePeriodSeconds: &grace,
+		ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{lifecycle.Binary, lifecycle.Live}}}}
 }
 
 // readinessProbe asks the node whether it serves. With security on, the node

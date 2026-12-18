@@ -272,6 +272,76 @@ func TestSecurityProbesThroughTheHelperWithTheAdminCredentials(t *testing.T) {
 	}
 }
 
+// A Pod on a node that stops reporting is evicted after a minute, not the
+// five the API server's default allows, so its replacement starts on a live
+// node sooner; a pool's own toleration for the same taint wins.
+func TestPodsLeaveALostNodeAfterAMinute(t *testing.T) {
+	seconds := func(ts []corev1.Toleration, key string) (int64, int) {
+		var got int64 = -1
+		n := 0
+		for _, tol := range ts {
+			if tol.Key == key {
+				n++
+				if tol.TolerationSeconds != nil && tol.Effect == corev1.TaintEffectNoExecute && tol.Operator == corev1.TolerationOpExists {
+					got = *tol.TolerationSeconds
+				}
+			}
+		}
+		return got, n
+	}
+	i := testInstance()
+	ts := NodePod(i, v1alpha2.RoleSearch, "zone-a", "rev1234567890abcd").Spec.Tolerations
+	for _, key := range []string{"node.kubernetes.io/not-ready", "node.kubernetes.io/unreachable"} {
+		if got, n := seconds(ts, key); got != 60 || n != 1 {
+			t.Fatalf("%s tolerated for %ds (%d tolerations), want 60s once", key, got, n)
+		}
+	}
+	own := int64(600)
+	i.Spec.Search.Tolerations = []corev1.Toleration{{Key: "node.kubernetes.io/unreachable", Operator: corev1.TolerationOpExists,
+		Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &own}}
+	ts = NodePod(i, v1alpha2.RoleSearch, "zone-a", "rev1234567890abcd").Spec.Tolerations
+	if got, n := seconds(ts, "node.kubernetes.io/unreachable"); got != 600 || n != 1 {
+		t.Fatalf("pool's unreachable toleration replaced: %ds (%d)", got, n)
+	}
+	if got, _ := seconds(ts, "node.kubernetes.io/not-ready"); got != 60 {
+		t.Fatalf("not-ready toleration %ds with only unreachable set by the pool", got)
+	}
+	if len(i.Spec.Search.Tolerations) != 1 {
+		t.Fatalf("the spec's tolerations were changed: %v", i.Spec.Search.Tolerations)
+	}
+}
+
+// A node that stops answering is restarted: the helper's live check passes
+// on any answer, so a booting, draining or overloaded node is left alone, and
+// the startup probe gives a slow boot its time before liveness counts.
+func TestANodeThatStopsAnsweringIsRestarted(t *testing.T) {
+	for _, security := range []bool{false, true} {
+		i := testInstance()
+		if security {
+			i.Spec.Security = &v1alpha2.Security{AdminSecretRef: v1alpha2.LocalReference{Name: "admin"}}
+		}
+		c := NodePod(i, v1alpha2.RoleIngest, "zone-a", "rev1234567890abcd").Spec.Containers[0]
+		for name, probe := range map[string]*corev1.Probe{"startup": c.StartupProbe, "liveness": c.LivenessProbe} {
+			if probe == nil || probe.Exec == nil || strings.Join(probe.Exec.Command, " ") != lifecycle.Binary+" "+lifecycle.Live {
+				t.Fatalf("security %v: %s probe %+v", security, name, probe)
+			}
+		}
+		if budget := c.StartupProbe.PeriodSeconds * c.StartupProbe.FailureThreshold; budget < 300 {
+			t.Errorf("startup allows %ds, want at least 300", budget)
+		}
+		if budget := c.LivenessProbe.PeriodSeconds * c.LivenessProbe.FailureThreshold; budget < 60 {
+			t.Errorf("liveness restarts after %ds of silence, want at least 60", budget)
+		}
+		// A silent node cannot drain: its kill skips most of the drain grace.
+		if g := c.LivenessProbe.TerminationGracePeriodSeconds; g == nil || *g > 15 {
+			t.Errorf("liveness kill grace %v, want at most 15s", g)
+		}
+		if c.LivenessProbe.TimeoutSeconds <= 4 {
+			t.Errorf("liveness timeout %ds does not cover the helper's 4s call", c.LivenessProbe.TimeoutSeconds)
+		}
+	}
+}
+
 // A node that refuses its configuration exits after printing why; the log
 // tail must become the termination message the status repeats.
 func TestNodeLogTailBecomesTheTerminationMessage(t *testing.T) {

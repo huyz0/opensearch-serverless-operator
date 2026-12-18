@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDrainPOST(t *testing.T) {
@@ -79,6 +80,7 @@ func TestRunDispatchesByCommand(t *testing.T) {
 		{nil, "POST /_serverless/drain"},
 		{[]string{"drain"}, "POST /_serverless/drain"},
 		{[]string{"ready"}, "GET /_serverless/ready"},
+		{[]string{"live"}, "GET /_serverless/ready"},
 		{[]string{"readyz"}, ""},
 		{[]string{"--ready"}, ""},
 		{[]string{"ready", "extra"}, ""},
@@ -95,5 +97,33 @@ func TestRunDispatchesByCommand(t *testing.T) {
 		if err != nil || len(got) != 1 || got[0] != c.want {
 			t.Errorf("%q: want %s, got %v, %v", c.args, c.want, err, got)
 		}
+	}
+}
+
+// live passes on any answer, a 503 while the node boots or drains and a 401
+// included, and fails only when the node does not answer in time.
+func TestLivePassesOnAnyAnswerAndFailsOnSilence(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable, http.StatusUnauthorized, http.StatusTooManyRequests} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
+		err := live(context.Background(), server.Client(), server.URL+"/_serverless/ready", credentials{})
+		server.Close()
+		if err != nil {
+			t.Fatalf("live on %d: %v", status, err)
+		}
+	}
+	hung := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-hung }))
+	defer server.Close()
+	defer close(hung)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := live(ctx, server.Client(), server.URL+"/_serverless/ready", credentials{}); err == nil {
+		t.Fatal("live passed on a node that never answered")
+	}
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	url := closed.URL
+	closed.Close()
+	if err := live(context.Background(), http.DefaultClient, url+"/_serverless/ready", credentials{}); err == nil {
+		t.Fatal("live passed with nothing listening")
 	}
 }

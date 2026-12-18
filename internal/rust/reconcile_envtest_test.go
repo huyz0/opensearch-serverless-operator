@@ -690,3 +690,209 @@ func TestReconcileRefusesAForeignMembershipRole(t *testing.T) {
 		t.Fatal("Pods created without membership access")
 	}
 }
+
+// readyInstance is smallInstance created, reconciled to its three Pods, and
+// Ready.
+func readyInstance(t *testing.T) *cluster {
+	t.Helper()
+	k := newCluster(t)
+	k.create(smallInstance())
+	for step := 0; step < 3; step++ {
+		k.reconcile()
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.reconcile()
+	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("not Ready: %+v", k.instance().Status.Conditions)
+	}
+	return k
+}
+
+func TestReconcileRecreatesWhatSomeoneDeleted(t *testing.T) {
+	k := readyInstance(t)
+	ctx := context.Background()
+	revision := k.instance().Status.Revision
+	objects := []client.Object{
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: ConfigMapName(k.instance(), v1alpha2.RoleIngest, revision)}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "demo-search"}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "demo-transport"}},
+		&policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: PDBName(k.instance(), v1alpha2.RoleSearch, "zone-a")}},
+	}
+	for _, o := range objects {
+		if err := k.c.Delete(ctx, o); err != nil {
+			t.Fatalf("delete %s: %v", o.GetName(), err)
+		}
+	}
+	victim := k.pods()[0]
+	if err := k.c.Delete(ctx, &victim); err != nil {
+		t.Fatal(err)
+	}
+	// Someone points the ingest Service at nothing.
+	var svc corev1.Service
+	if err := k.c.Get(ctx, client.ObjectKey{Namespace: "default", Name: "demo-ingest"}, &svc); err != nil {
+		t.Fatal(err)
+	}
+	want := svc.Spec.Selector
+	svc.Spec.Selector = map[string]string{"app": "nothing"}
+	if err := k.c.Update(ctx, &svc); err != nil {
+		t.Fatal(err)
+	}
+
+	k.reconcile()
+	for _, o := range objects {
+		if err := k.c.Get(ctx, client.ObjectKeyFromObject(o), o); err != nil {
+			t.Fatalf("%s not recreated: %v", o.GetName(), err)
+		}
+	}
+	if err := k.c.Get(ctx, client.ObjectKey{Namespace: "default", Name: "demo-ingest"}, &svc); err != nil || !equalStrings(svc.Spec.Selector, want) {
+		t.Fatalf("ingest Service selector %v, want %v (%v)", svc.Spec.Selector, want, err)
+	}
+	if n := len(k.pods()); n != 3 {
+		t.Fatalf("%d Pods after the deleted one was replaced, want 3", n)
+	}
+	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady); c == nil || c.Status != metav1.ConditionFalse {
+		t.Fatalf("Ready while a replacement starts: %+v", c)
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.reconcile()
+	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("not Ready again: %+v", c)
+	}
+}
+
+// roll changes a node setting and reconciles step by step, marking new Pods
+// Ready as the kubelet would, except those mark refuses; after each step
+// the operator may restart, as a new Reconciler.
+func (k *cluster) roll(steps int, restartAt int, skip func(corev1.Pod) bool) {
+	k.t.Helper()
+	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["serverless.node.edge_threads"] = "6" })
+	for step := 0; step < steps; step++ {
+		if step == restartAt {
+			k.r = &Reconciler{Client: k.c, Direct: k.c, Settings: k.settings, Now: func() time.Time { return k.now }}
+		}
+		k.reconcile()
+		k.now = k.now.Add(time.Minute)
+		for _, p := range k.pods() {
+			if len(p.Status.Conditions) > 0 || (skip != nil && skip(p)) {
+				continue
+			}
+			p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(k.now)}}
+			if err := k.c.Status().Update(context.Background(), &p); err != nil {
+				k.t.Fatal(err)
+			}
+		}
+		k.now = k.now.Add(time.Minute)
+	}
+}
+
+// A node dies with a Pod on it: the Pod is evicted but never finishes
+// terminating, because no kubelet is left to confirm it. The operator
+// replaces it, and a later rollout, with the operator restarted halfway,
+// still completes instead of waiting for that Pod forever.
+func TestReconcileRollsPastAPodLostWithItsNodeAcrossAnOperatorRestart(t *testing.T) {
+	k := readyInstance(t)
+	ctx := context.Background()
+	var lostPod corev1.Pod
+	for _, p := range k.pods() {
+		if p.Labels[LabelRole] == v1alpha2.RoleSearch {
+			lostPod = p
+			break
+		}
+	}
+	lostPod.Finalizers = []string{"test.serverless.opensearch.org/kubelet-gone"}
+	if err := k.c.Update(ctx, &lostPod); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.c.Delete(ctx, &lostPod); err != nil {
+		t.Fatal(err)
+	}
+	k.reconcile()
+	if n := len(k.pods()); n != 3 {
+		t.Fatalf("%d live Pods after the loss, want a replacement and 3", n)
+	}
+	k.roll(40, 7, nil)
+	got := k.instance()
+	if c := meta.FindStatusCondition(got.Status.Conditions, ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("rollout did not finish: %+v", c)
+	}
+	for _, p := range k.pods() {
+		if p.Labels[LabelRevision] != got.Status.Revision {
+			t.Fatalf("Pod %s still at %s", p.Name, p.Labels[LabelRevision])
+		}
+	}
+	if err := k.c.Get(ctx, client.ObjectKeyFromObject(&lostPod), &lostPod); err != nil || lostPod.DeletionTimestamp == nil {
+		t.Fatalf("the lost Pod should still be terminating: %v", err)
+	}
+}
+
+// A zone loses its nodes: its Pods cannot be scheduled. The instance reports
+// Degraded and why, and a rollout still completes everywhere else, also in
+// the groups after the dead one.
+func TestReconcileRollsTheLiveZoneWhileAnotherHasNoNode(t *testing.T) {
+	k := newCluster(t)
+	i := smallInstance()
+	i.Spec.Search.Zones = []v1alpha2.Zone{{Name: "zone-a", Replicas: 1, MinServing: 1}, {Name: "zone-b", Replicas: 1, MinServing: 1}}
+	k.create(i)
+	for step := 0; step < 4; step++ {
+		k.reconcile()
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.reconcile()
+	ctx := context.Background()
+	// zone-a, first in the rollout order after ingest, loses its search
+	// nodes: its Pod is gone and no search Pod can be scheduled there.
+	deadZone := func(p corev1.Pod) bool {
+		return p.Labels[LabelZone] == "zone-a" && p.Labels[LabelRole] == v1alpha2.RoleSearch
+	}
+	for _, p := range k.pods() {
+		if deadZone(p) {
+			if err := k.c.Delete(ctx, &p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	noNode := func() {
+		for _, p := range k.pods() {
+			if deadZone(p) && len(p.Status.Conditions) == 0 {
+				p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable,
+					Message: "0/2 nodes are available: 2 node(s) didn't match Pod's node affinity/selector."}}
+				if err := k.c.Status().Update(ctx, &p); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	k.reconcile()
+	noNode()
+	k.reconcile()
+	got := k.instance()
+	if c := meta.FindStatusCondition(got.Status.Conditions, ConditionDegraded); c == nil || c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "search in zone-a") {
+		t.Fatalf("Degraded %+v", c)
+	}
+	if c := meta.FindStatusCondition(got.Status.Conditions, ConditionReady); c == nil || !strings.Contains(c.Message, "cannot be scheduled") {
+		t.Fatalf("Ready does not say why zone-a waits: %+v", c)
+	}
+	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["serverless.node.edge_threads"] = "6" })
+	revision := ""
+	for step := 0; step < 40; step++ {
+		k.reconcile()
+		noNode()
+		k.now = k.now.Add(time.Minute)
+		for _, p := range k.pods() {
+			if deadZone(p) || len(p.Status.Conditions) > 0 {
+				continue
+			}
+			p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(k.now)}}
+			if err := k.c.Status().Update(ctx, &p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		k.now = k.now.Add(time.Minute)
+		revision = k.instance().Status.Revision
+	}
+	for _, p := range k.pods() {
+		if !deadZone(p) && p.Labels[LabelRevision] != revision {
+			t.Fatalf("Pod %s in %s still at %s while zone-a's search nodes are down", p.Name, p.Labels[LabelZone], p.Labels[LabelRevision])
+		}
+	}
+}

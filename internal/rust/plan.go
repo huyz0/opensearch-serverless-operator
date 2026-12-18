@@ -40,6 +40,14 @@ type Group struct {
 
 const defaultMinReady = 30 * time.Second
 
+// lostAfter is how long past its deletion deadline a terminating Pod may
+// stay before the planner stops waiting for it. The deadline already holds
+// the grace period, so a Pod still there a minute later sits on a node that
+// cannot finish deleting it, a node that died or lost its zone; waiting for
+// it would hold every rollout and scale-down of its group forever. A node
+// still running there is safe: the store fences a stale writer.
+const lostAfter = time.Minute
+
 // Groups sorts an instance's live Pods into role/zone groups, ingest first so
 // that a rollout moves writers before readers. Pods of a role or zone no
 // longer in the spec form groups with zero replicas, so they are scaled away.
@@ -131,9 +139,27 @@ func (g Group) live() []*corev1.Pod {
 	return live
 }
 
-func (g Group) draining() bool {
+// draining is whether a Pod of the group is shutting down, not counting one
+// that is lost (see lostAfter).
+func (g Group) draining(now time.Time) bool {
 	for _, pod := range g.Pods {
-		if pod.DeletionTimestamp != nil {
+		if pod.DeletionTimestamp != nil && !lost(pod, now) {
+			return true
+		}
+	}
+	return false
+}
+
+// lost is a terminating Pod past its deletion deadline by lostAfter.
+func lost(pod *corev1.Pod, now time.Time) bool {
+	return pod.DeletionTimestamp != nil && now.After(pod.DeletionTimestamp.Add(lostAfter))
+}
+
+// unschedulable is a Pod the scheduler found no node for, such as one whose
+// zone has no node left. It serves nothing and takes nothing away.
+func unschedulable(pod *corev1.Pod) bool {
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable {
 			return true
 		}
 	}
@@ -176,7 +202,9 @@ func (g Group) pick(pods []*corev1.Pod, now time.Time, newest bool) *corev1.Pod 
 // before one that is. A Pod is removed only while the group keeps minServing
 // settled Pods without it, and never while another Pod of the group is still
 // draining. A rollout moves to the next group only once the groups before it
-// have finished draining.
+// have finished draining. A group whose new Pod cannot be scheduled, such as
+// one in a zone with no node left, does not hold the groups after it: that
+// Pod takes nothing away, and the group continues once it schedules.
 func Plan(groups []Group, revision string, now time.Time) Action {
 	for _, g := range groups {
 		for _, pod := range g.Pods {
@@ -204,7 +232,7 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 			}
 		}
 		if len(outdated) == 0 {
-			if drainingGroup == nil && g.draining() {
+			if drainingGroup == nil && g.draining(now) {
 				drainingGroup = &groups[i]
 			}
 			continue
@@ -215,9 +243,12 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 			return Action{Kind: ActionWait, Role: drainingGroup.Role, Zone: drainingGroup.Zone, Reason: "WaitingForDrain"}
 		}
 		if unsettled != nil {
+			if unschedulable(unsettled) {
+				continue
+			}
 			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Pod: unsettled, Reason: "WaitingForPodToSettle"}
 		}
-		if g.draining() {
+		if g.draining(now) {
 			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Reason: "WaitingForDrain"}
 		}
 		if int32(len(live)) <= g.Spec.Replicas && g.Spec.Replicas > 0 {
@@ -234,7 +265,7 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 		if int32(len(live)) <= g.Spec.Replicas {
 			continue
 		}
-		if g.draining() {
+		if g.draining(now) {
 			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Reason: "WaitingForDrain"}
 		}
 		victim := g.pick(live, now, true)
