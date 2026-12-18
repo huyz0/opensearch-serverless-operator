@@ -3,10 +3,19 @@ name: Smoke
 # Boots the operator and one Rust instance on kind, against RustFS and an
 # oss-node built from huyz0/opensearch-serverless, then writes and searches
 # (tools/smoke.sh). Building oss-node takes most of the run, so this runs on
-# main, nightly and by hand, not on every pull request.
+# main, nightly and by hand, and on a pull request only when it changes the
+# smoke itself, the images or the install manifests.
 on:
   push:
     branches: [main]
+  pull_request:
+    paths:
+      - .github/workflows/smoke.yaml
+      - tools/smoke.sh
+      - cmd/bcrypt-hash/**
+      - Dockerfile
+      - runtime/**
+      - config/**
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
@@ -15,9 +24,9 @@ on:
         description: opensearch-serverless branch, tag or commit to build oss-node from
         default: main
 
-# A newer main commit replaces a run still in flight.
+# A newer commit to the same branch or pull request replaces a run in flight.
 concurrency:
-  group: smoke-${{ github.ref }}
+  group: smoke-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
