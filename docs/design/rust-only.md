@@ -277,3 +277,18 @@ The two reviews disagreed, so a third decided: merge. It found no bug left
 and suggested a stricter key pattern (no empty segments), which is in, and
 controller checks for keys that are both a value and a group and for bad
 `${VAR}` placeholders, which the rules above now list.
+
+### Controller follow-ups (slice 2 review)
+
+- Registered stock cluster settings (such as `search.max_buckets`) in
+  `nodeSettings` pass the API and the operator, and stop the node at boot.
+  Pin a table of the node's registered keys the way `node_settings.txt` pins
+  its node keys.
+- A Pod stuck terminating (a lost node, a finalizer) holds the rollout at
+  `WaitingForDrain`. Consider a bound after the grace period.
+- One revision covers the whole instance, so a change to one pool rolls both.
+  A revision per pool would cut the churn.
+- `$(POD_IP):9300` is malformed on IPv6 clusters.
+- An `InvalidSpec` pass leaves the pool counts and `Progressing` as they were.
+- Rollouts go one Pod at a time across the instance; hundreds of Pods take
+  hours. Parallel zones within the floor would be the first step.
