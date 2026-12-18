@@ -26,7 +26,8 @@ jobs:
       - name: Verify generated CRDs and API deep copies
         run: |
           go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.17.3 object crd paths=./api/v1alpha1 output:crd:artifacts:config=config/generated-dev
-          git diff --exit-code -- api/v1alpha1/zz_generated.deepcopy.go config/generated-dev
+          go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.17.3 object crd paths=./api/v1alpha2 output:crd:artifacts:config=config/generated-v1alpha2
+          git diff --exit-code -- api/v1alpha1/zz_generated.deepcopy.go config/generated-dev api/v1alpha2/zz_generated.deepcopy.go config/generated-v1alpha2
       - name: Verify Pod lifecycle package dependencies
         run: |
           module=$(go list -m)
@@ -82,4 +83,4 @@ jobs:
           tar -xzf "$archive" -C "$test_assets"
           export KUBEBUILDER_ASSETS="$test_assets/controller-tools/envtest"
           export PATH="$KUBEBUILDER_ASSETS:$PATH"
-          go test -mod=readonly -count=1 -tags envtest ./internal/controller ./internal/tlsconfig ./internal/workload ./pkg/podlifecycle/kubernetes ./tools/releasecheck ./cmd/rollout-evidence-publisher
+          go test -mod=readonly -count=1 -tags envtest ./api/v1alpha2 ./internal/controller ./internal/tlsconfig ./internal/workload ./pkg/podlifecycle/kubernetes ./tools/releasecheck ./cmd/rollout-evidence-publisher

@@ -1,0 +1,1007 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.3
+  name: opensearchserverlesses.serverless.opensearch.org
+spec:
+  group: serverless.opensearch.org
+  names:
+    kind: OpenSearchServerless
+    listKind: OpenSearchServerlessList
+    plural: opensearchserverlesses
+    shortNames:
+    - oss
+    singular: opensearchserverless
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      type: string
+    - jsonPath: .status.revision
+      name: Revision
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        description: OpenSearchServerless runs one Rust oss-node instance.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: OpenSearchServerlessSpec is the desired instance.
+            properties:
+              clusterSettings:
+                additionalProperties:
+                  x-kubernetes-preserve-unknown-fields: true
+                description: |-
+                  ClusterSettings are persisted with PUT _cluster/settings, each value as
+                  JSON (a string, number, boolean or list). Changing them never replaces
+                  Pods. Removing a key the operator set resets it.
+                  The node checks the keys; they are sent JSON-encoded. The operator
+                  refuses serverless.membership.* keys, which follow spec.membership;
+                  CEL cannot see into these values, so the check is the controller's.
+                maxProperties: 256
+                type: object
+              edge:
+                description: |-
+                  Edge configures the node's listeners beyond plain HTTP on 9200 and
+                  transport on 9300. HTTP/3 serves QUIC over UDP with the TLS listener's
+                  certificate, so it needs tls.
+                properties:
+                  grpc:
+                    description: Listener is an extra edge listener on its own port.
+                    properties:
+                      port:
+                        format: int32
+                        maximum: 65535
+                        minimum: 1024
+                        type: integer
+                    required:
+                    - port
+                    type: object
+                  h2c:
+                    description: Listener is an extra edge listener on its own port.
+                    properties:
+                      port:
+                        format: int32
+                        maximum: 65535
+                        minimum: 1024
+                        type: integer
+                    required:
+                    - port
+                    type: object
+                  h3:
+                    description: H3 is a UDP port, so it may share its number with
+                      a TCP listener.
+                    properties:
+                      port:
+                        format: int32
+                        maximum: 65535
+                        minimum: 1024
+                        type: integer
+                    required:
+                    - port
+                    type: object
+                  tls:
+                    description: EdgeTLS serves HTTPS on its own port from a kubernetes.io/tls
+                      Secret.
+                    properties:
+                      clientCASecretRef:
+                        description: |-
+                          ClientCASecretRef, when set, names a Secret with ca.crt and makes the
+                          listener require client certificates signed by it.
+                        properties:
+                          name:
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      port:
+                        format: int32
+                        maximum: 65535
+                        minimum: 1024
+                        type: integer
+                      secretRef:
+                        description: SecretRef names a Secret with tls.crt and tls.key.
+                        properties:
+                          name:
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                    required:
+                    - port
+                    - secretRef
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: edge ports cannot reuse 9200 or 9300
+                  rule: '[has(self.tls) ? self.tls.port : 0, has(self.h2c) ? self.h2c.port
+                    : 0, has(self.grpc) ? self.grpc.port : 0].filter(p, p != 0).all(p,
+                    p != 9200 && p != 9300)'
+                - message: TCP edge ports must differ
+                  rule: '[has(self.tls) ? self.tls.port : 0, has(self.h2c) ? self.h2c.port
+                    : 0, has(self.grpc) ? self.grpc.port : 0].filter(p, p != 0).all(p,
+                    [has(self.tls) ? self.tls.port : 0, has(self.h2c) ? self.h2c.port
+                    : 0, has(self.grpc) ? self.grpc.port : 0].filter(q, q == p).size()
+                    == 1)'
+                - message: h3 needs tls for its certificate
+                  rule: '!has(self.h3) || has(self.tls)'
+              files:
+                items:
+                  description: |-
+                    FileMount mounts a Secret or ConfigMap read-only at FilesDir/<name>, so a
+                    file-valued node setting (an LDAP CA, SAML metadata, a keytab) can name a
+                    path under it.
+                  properties:
+                    configMapRef:
+                      description: LocalReference names an object in the instance
+                        namespace.
+                      properties:
+                        name:
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    name:
+                      pattern: ^[a-z0-9]([-a-z0-9]{0,40}[a-z0-9])?$
+                      type: string
+                    secretRef:
+                      description: LocalReference names an object in the instance
+                        namespace.
+                      properties:
+                        name:
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                  required:
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: choose exactly one of secretRef and configMapRef
+                    rule: has(self.secretRef) != has(self.configMapRef)
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              image:
+                description: Image is the oss-node image pinned by SHA-256 digest.
+                pattern: ^.+@sha256:[a-f0-9]{64}$
+                type: string
+              ingest:
+                description: Ingest is the pool of ingest nodes, which own the write
+                  logs.
+                properties:
+                  minReadySeconds:
+                    description: |-
+                      MinReadySeconds is how long a new Pod must stay Ready before it counts
+                      toward the floor and the next replacement starts. Default 30, which
+                      covers the node's slow-start ramp.
+                    format: int32
+                    maximum: 3600
+                    minimum: 0
+                    type: integer
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  nodeSettings:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      NodeSettings adds opensearch.yml keys for this pool's nodes, over the
+                      instance's nodeSettings.
+                    maxProperties: 256
+                    type: object
+                    x-kubernetes-validations:
+                    - message: a key the operator sets itself cannot be overridden
+                      rule: self.all(k, !(k in ['node.name', 'cluster.name', 'node.attr.zone',
+                        'network.host', 'http.host', 'http.port', 'transport.host',
+                        'transport.port', 'serverless.node.roles', 'serverless.node.advertise_addr',
+                        'serverless.node.base', 'serverless.node.http_addr', 'serverless.node.transport_addr',
+                        'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes',
+                        'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes',
+                        'serverless.node.plugins', 'serverless.node.plugins_dir',
+                        'serverless.node.plugins_state_dir', 'serverless.node.security',
+                        'serverless.node.security_admin_user', 'serverless.node.security_admin_hash',
+                        'serverless.node.edge_tls_addr', 'serverless.node.edge_tls_cert',
+                        'serverless.node.edge_tls_key', 'serverless.node.edge_tls_client_ca',
+                        'serverless.node.edge_h2c_addr', 'serverless.node.edge_grpc_addr',
+                        'serverless.node.edge_h3_addr', 'serverless.node.s3_access_key',
+                        'serverless.node.s3_bucket', 'serverless.node.s3_endpoint',
+                        'serverless.node.s3_region', 'serverless.node.s3_secret_key'])
+                        && !k.startsWith('path.') && !k.startsWith('force.'))
+                    - message: 'serverless.* keys outside serverless.node. and index.*
+                        keys are cluster or index settings: use clusterSettings'
+                      rule: self.all(k, (!k.startsWith('serverless.') || k.startsWith('serverless.node.'))
+                        && !k.startsWith('index.'))
+                    - message: setting keys are dotted names of letters, digits, '_',
+                        '-' and '.'
+                      rule: self.all(k, size(k) <= 255 && k.matches('^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$'))
+                  pageCache:
+                    description: PageCache sizes the node's disk page-cache tier.
+                    properties:
+                      size:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: Size is the tier's size and the sizeLimit of
+                          its emptyDir. Default 1Gi.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                    type: object
+                    x-kubernetes-validations:
+                    - message: pageCache.size is at least 1Mi
+                      rule: '!has(self.size) || quantity(string(self.size)).compareTo(quantity(''1Mi''))
+                        >= 0'
+                  resources:
+                    description: |-
+                      Resources must request CPU and at least 768Mi of memory; limits alone
+                      are not enough. The node's memory budget is 75% of the memory request.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This is an alpha field and requires enabling the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                  tolerations:
+                    items:
+                      description: |-
+                        The pod this Toleration is attached to tolerates any taint that matches
+                        the triple <key,value,effect> using the matching operator <operator>.
+                      properties:
+                        effect:
+                          description: |-
+                            Effect indicates the taint effect to match. Empty means match all taint effects.
+                            When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: |-
+                            Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                            If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                          type: string
+                        operator:
+                          description: |-
+                            Operator represents a key's relationship to the value.
+                            Valid operators are Exists and Equal. Defaults to Equal.
+                            Exists is equivalent to wildcard for value, so that a pod can
+                            tolerate all taints of a particular category.
+                          type: string
+                        tolerationSeconds:
+                          description: |-
+                            TolerationSeconds represents the period of time the toleration (which must be
+                            of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                            it is not set, which means tolerate the taint forever (do not evict). Zero and
+                            negative values will be treated as 0 (evict immediately) by the system.
+                          format: int64
+                          type: integer
+                        value:
+                          description: |-
+                            Value is the taint value the toleration matches to.
+                            If the operator is Exists, the value should be empty, otherwise just a regular string.
+                          type: string
+                      type: object
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  zones:
+                    description: Zones lists the pool's availability zones.
+                    items:
+                      description: Zone is one availability zone of a pool.
+                      properties:
+                        minServing:
+                          description: |-
+                            MinServing is the zone's floor: the operator never removes a Pod that
+                            would leave fewer Ready Pods than this, and the zonal PDB enforces it
+                            for voluntary evictions by others.
+                          format: int32
+                          minimum: 0
+                          type: integer
+                        name:
+                          description: Name is the exact topology.kubernetes.io/zone
+                            value of eligible Nodes.
+                          pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$
+                          type: string
+                        replicas:
+                          format: int32
+                          maximum: 1000
+                          minimum: 0
+                          type: integer
+                      required:
+                      - name
+                      - replicas
+                      type: object
+                      x-kubernetes-validations:
+                      - message: minServing cannot exceed replicas
+                        rule: '!has(self.minServing) || self.minServing <= self.replicas'
+                    maxItems: 16
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                required:
+                - resources
+                - zones
+                type: object
+                x-kubernetes-validations:
+                - message: resources must request CPU and at least 768Mi of memory
+                  rule: has(self.resources.requests) && 'cpu' in self.resources.requests
+                    && 'memory' in self.resources.requests && quantity(string(self.resources.requests['memory'])).compareTo(quantity('768Mi'))
+                    >= 0
+              membership:
+                default: s3-lease
+                description: |-
+                  Membership selects how nodes find each other: s3-lease (the default,
+                  leases alone) or kubernetes (EndpointSlices of a headless Service).
+                  It cannot change: a rollout would mix providers in one fleet.
+                enum:
+                - s3-lease
+                - kubernetes
+                type: string
+                x-kubernetes-validations:
+                - message: membership cannot change
+                  rule: self == oldSelf
+              nodeSettings:
+                additionalProperties:
+                  type: string
+                description: |-
+                  NodeSettings are opensearch.yml keys for every node. Keys the operator
+                  sets itself are refused.
+                maxProperties: 256
+                type: object
+                x-kubernetes-validations:
+                - message: a key the operator sets itself cannot be overridden
+                  rule: self.all(k, !(k in ['node.name', 'cluster.name', 'node.attr.zone',
+                    'network.host', 'http.host', 'http.port', 'transport.host', 'transport.port',
+                    'serverless.node.roles', 'serverless.node.advertise_addr', 'serverless.node.base',
+                    'serverless.node.http_addr', 'serverless.node.transport_addr',
+                    'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes',
+                    'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes',
+                    'serverless.node.plugins', 'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir',
+                    'serverless.node.security', 'serverless.node.security_admin_user',
+                    'serverless.node.security_admin_hash', 'serverless.node.edge_tls_addr',
+                    'serverless.node.edge_tls_cert', 'serverless.node.edge_tls_key',
+                    'serverless.node.edge_tls_client_ca', 'serverless.node.edge_h2c_addr',
+                    'serverless.node.edge_grpc_addr', 'serverless.node.edge_h3_addr',
+                    'serverless.node.s3_access_key', 'serverless.node.s3_bucket',
+                    'serverless.node.s3_endpoint', 'serverless.node.s3_region', 'serverless.node.s3_secret_key'])
+                    && !k.startsWith('path.') && !k.startsWith('force.'))
+                - message: 'serverless.* keys outside serverless.node. and index.*
+                    keys are cluster or index settings: use clusterSettings'
+                  rule: self.all(k, (!k.startsWith('serverless.') || k.startsWith('serverless.node.'))
+                    && !k.startsWith('index.'))
+                - message: setting keys are dotted names of letters, digits, '_',
+                    '-' and '.'
+                  rule: self.all(k, size(k) <= 255 && k.matches('^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$'))
+              plugins:
+                items:
+                  description: Plugin installs one oss-node plugin from a digest-pinned
+                    OCI image.
+                  properties:
+                    image:
+                      pattern: ^.+@sha256:[a-f0-9]{64}$
+                      type: string
+                    name:
+                      pattern: ^[a-z][a-z0-9_-]{1,40}$
+                      type: string
+                  required:
+                  - image
+                  - name
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              search:
+                description: |-
+                  Search is the pool of search nodes. A working instance needs both
+                  pools; one alone is accepted for tests.
+                properties:
+                  minReadySeconds:
+                    description: |-
+                      MinReadySeconds is how long a new Pod must stay Ready before it counts
+                      toward the floor and the next replacement starts. Default 30, which
+                      covers the node's slow-start ramp.
+                    format: int32
+                    maximum: 3600
+                    minimum: 0
+                    type: integer
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  nodeSettings:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      NodeSettings adds opensearch.yml keys for this pool's nodes, over the
+                      instance's nodeSettings.
+                    maxProperties: 256
+                    type: object
+                    x-kubernetes-validations:
+                    - message: a key the operator sets itself cannot be overridden
+                      rule: self.all(k, !(k in ['node.name', 'cluster.name', 'node.attr.zone',
+                        'network.host', 'http.host', 'http.port', 'transport.host',
+                        'transport.port', 'serverless.node.roles', 'serverless.node.advertise_addr',
+                        'serverless.node.base', 'serverless.node.http_addr', 'serverless.node.transport_addr',
+                        'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes',
+                        'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes',
+                        'serverless.node.plugins', 'serverless.node.plugins_dir',
+                        'serverless.node.plugins_state_dir', 'serverless.node.security',
+                        'serverless.node.security_admin_user', 'serverless.node.security_admin_hash',
+                        'serverless.node.edge_tls_addr', 'serverless.node.edge_tls_cert',
+                        'serverless.node.edge_tls_key', 'serverless.node.edge_tls_client_ca',
+                        'serverless.node.edge_h2c_addr', 'serverless.node.edge_grpc_addr',
+                        'serverless.node.edge_h3_addr', 'serverless.node.s3_access_key',
+                        'serverless.node.s3_bucket', 'serverless.node.s3_endpoint',
+                        'serverless.node.s3_region', 'serverless.node.s3_secret_key'])
+                        && !k.startsWith('path.') && !k.startsWith('force.'))
+                    - message: 'serverless.* keys outside serverless.node. and index.*
+                        keys are cluster or index settings: use clusterSettings'
+                      rule: self.all(k, (!k.startsWith('serverless.') || k.startsWith('serverless.node.'))
+                        && !k.startsWith('index.'))
+                    - message: setting keys are dotted names of letters, digits, '_',
+                        '-' and '.'
+                      rule: self.all(k, size(k) <= 255 && k.matches('^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$'))
+                  pageCache:
+                    description: PageCache sizes the node's disk page-cache tier.
+                    properties:
+                      size:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: Size is the tier's size and the sizeLimit of
+                          its emptyDir. Default 1Gi.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                    type: object
+                    x-kubernetes-validations:
+                    - message: pageCache.size is at least 1Mi
+                      rule: '!has(self.size) || quantity(string(self.size)).compareTo(quantity(''1Mi''))
+                        >= 0'
+                  resources:
+                    description: |-
+                      Resources must request CPU and at least 768Mi of memory; limits alone
+                      are not enough. The node's memory budget is 75% of the memory request.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This is an alpha field and requires enabling the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                  tolerations:
+                    items:
+                      description: |-
+                        The pod this Toleration is attached to tolerates any taint that matches
+                        the triple <key,value,effect> using the matching operator <operator>.
+                      properties:
+                        effect:
+                          description: |-
+                            Effect indicates the taint effect to match. Empty means match all taint effects.
+                            When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: |-
+                            Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                            If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                          type: string
+                        operator:
+                          description: |-
+                            Operator represents a key's relationship to the value.
+                            Valid operators are Exists and Equal. Defaults to Equal.
+                            Exists is equivalent to wildcard for value, so that a pod can
+                            tolerate all taints of a particular category.
+                          type: string
+                        tolerationSeconds:
+                          description: |-
+                            TolerationSeconds represents the period of time the toleration (which must be
+                            of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                            it is not set, which means tolerate the taint forever (do not evict). Zero and
+                            negative values will be treated as 0 (evict immediately) by the system.
+                          format: int64
+                          type: integer
+                        value:
+                          description: |-
+                            Value is the taint value the toleration matches to.
+                            If the operator is Exists, the value should be empty, otherwise just a regular string.
+                          type: string
+                      type: object
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  zones:
+                    description: Zones lists the pool's availability zones.
+                    items:
+                      description: Zone is one availability zone of a pool.
+                      properties:
+                        minServing:
+                          description: |-
+                            MinServing is the zone's floor: the operator never removes a Pod that
+                            would leave fewer Ready Pods than this, and the zonal PDB enforces it
+                            for voluntary evictions by others.
+                          format: int32
+                          minimum: 0
+                          type: integer
+                        name:
+                          description: Name is the exact topology.kubernetes.io/zone
+                            value of eligible Nodes.
+                          pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$
+                          type: string
+                        replicas:
+                          format: int32
+                          maximum: 1000
+                          minimum: 0
+                          type: integer
+                      required:
+                      - name
+                      - replicas
+                      type: object
+                      x-kubernetes-validations:
+                      - message: minServing cannot exceed replicas
+                        rule: '!has(self.minServing) || self.minServing <= self.replicas'
+                    maxItems: 16
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                required:
+                - resources
+                - zones
+                type: object
+                x-kubernetes-validations:
+                - message: resources must request CPU and at least 768Mi of memory
+                  rule: has(self.resources.requests) && 'cpu' in self.resources.requests
+                    && 'memory' in self.resources.requests && quantity(string(self.resources.requests['memory'])).compareTo(quantity('768Mi'))
+                    >= 0
+              secretSettings:
+                additionalProperties:
+                  description: SecretKeyReference names one key of a Secret in the
+                    instance namespace.
+                  properties:
+                    key:
+                      maxLength: 253
+                      minLength: 1
+                      pattern: ^[-._a-zA-Z0-9]+$
+                      type: string
+                    secretRef:
+                      description: LocalReference names an object in the instance
+                        namespace.
+                      properties:
+                        name:
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                  required:
+                  - key
+                  - secretRef
+                  type: object
+                description: |-
+                  SecretSettings are node settings whose values come from Secrets. They reach
+                  the node as environment references, never in a spec or ConfigMap.
+                maxProperties: 64
+                type: object
+                x-kubernetes-validations:
+                - message: a key the operator sets itself cannot be overridden
+                  rule: self.all(k, !(k in ['node.name', 'cluster.name', 'node.attr.zone',
+                    'network.host', 'http.host', 'http.port', 'transport.host', 'transport.port',
+                    'serverless.node.roles', 'serverless.node.advertise_addr', 'serverless.node.base',
+                    'serverless.node.http_addr', 'serverless.node.transport_addr',
+                    'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes',
+                    'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes',
+                    'serverless.node.plugins', 'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir',
+                    'serverless.node.security', 'serverless.node.security_admin_user',
+                    'serverless.node.security_admin_hash', 'serverless.node.edge_tls_addr',
+                    'serverless.node.edge_tls_cert', 'serverless.node.edge_tls_key',
+                    'serverless.node.edge_tls_client_ca', 'serverless.node.edge_h2c_addr',
+                    'serverless.node.edge_grpc_addr', 'serverless.node.edge_h3_addr',
+                    'serverless.node.s3_access_key', 'serverless.node.s3_bucket',
+                    'serverless.node.s3_endpoint', 'serverless.node.s3_region', 'serverless.node.s3_secret_key'])
+                    && !k.startsWith('path.') && !k.startsWith('force.'))
+                - message: 'serverless.* keys outside serverless.node. and index.*
+                    keys are cluster or index settings: use clusterSettings'
+                  rule: self.all(k, (!k.startsWith('serverless.') || k.startsWith('serverless.node.'))
+                    && !k.startsWith('index.'))
+                - message: setting keys are dotted names of letters, digits, '_',
+                    '-' and '.'
+                  rule: self.all(k, size(k) <= 255 && k.matches('^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$'))
+              security:
+                description: Security turns on the node's security plugin when present.
+                properties:
+                  adminSecretRef:
+                    description: |-
+                      AdminSecretRef names a Secret with username, password and password-hash
+                      (bcrypt). The node's admin user is set from username and password-hash.
+                      The operator uses username and password for its own calls, such as
+                      applying cluster settings.
+                    properties:
+                      name:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                required:
+                - adminSecretRef
+                type: object
+              store:
+                description: Store selects the durable store. Only S3 is supported.
+                properties:
+                  s3:
+                    description: |-
+                      S3Store is the instance's durable store: an existing bucket the platform
+                      owns. Bucket and region cannot change once set: a changed one would point
+                      the running instance at another store.
+                    properties:
+                      bucket:
+                        pattern: ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$
+                        type: string
+                      credentialsSecretRef:
+                        description: |-
+                          CredentialsSecretRef names an immutable Secret with access-key-id and
+                          secret-access-key. The operator pins its UID; replacing it rolls Pods.
+                        properties:
+                          name:
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      endpoint:
+                        description: |-
+                          Endpoint is the S3 endpoint URL with no path, for example
+                          https://s3.us-east-1.amazonaws.com. oss-node requires it.
+                        maxLength: 253
+                        pattern: ^https?://[^/?#@\s]+/?$
+                        type: string
+                      region:
+                        pattern: ^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$
+                        type: string
+                    required:
+                    - bucket
+                    - credentialsSecretRef
+                    - endpoint
+                    - region
+                    type: object
+                    x-kubernetes-validations:
+                    - message: bucket and region cannot change
+                      rule: self.bucket == oldSelf.bucket && self.region == oldSelf.region
+                required:
+                - s3
+                type: object
+            required:
+            - image
+            - store
+            type: object
+            x-kubernetes-validations:
+            - message: at least one of ingest and search is required
+              rule: has(self.ingest) || has(self.search)
+            - message: a key is either a node setting or a secret setting, not both
+              rule: '!has(self.secretSettings) || self.secretSettings.all(k, !(has(self.nodeSettings)
+                && k in self.nodeSettings) && !(has(self.ingest) && has(self.ingest.nodeSettings)
+                && k in self.ingest.nodeSettings) && !(has(self.search) && has(self.search.nodeSettings)
+                && k in self.search.nodeSettings))'
+          status:
+            description: OpenSearchServerlessStatus is the observed instance.
+            properties:
+              clusterSettings:
+                description: ClusterSettingsStatus records what the operator applied.
+                properties:
+                  generation:
+                    description: Generation is the instance generation whose clusterSettings
+                      were applied.
+                    format: int64
+                    type: integer
+                  keys:
+                    description: 'Keys are the settings the operator owns: those it
+                      set and has not reset.'
+                    items:
+                      type: string
+                    maxItems: 256
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              credentialsUID:
+                description: CredentialsUID pins the S3 credentials Secret the Pods
+                  were created with.
+                type: string
+              ingest:
+                description: PoolStatus counts one pool's Pods.
+                properties:
+                  desired:
+                    format: int32
+                    type: integer
+                  ready:
+                    format: int32
+                    type: integer
+                  updated:
+                    format: int32
+                    type: integer
+                  zones:
+                    items:
+                      description: ZoneStatus counts one zone's Pods.
+                      properties:
+                        desired:
+                          format: int32
+                          type: integer
+                        name:
+                          type: string
+                        ready:
+                          format: int32
+                          type: integer
+                        updated:
+                          format: int32
+                          type: integer
+                      required:
+                      - desired
+                      - name
+                      - ready
+                      - updated
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                required:
+                - desired
+                - ready
+                - updated
+                type: object
+              observedGeneration:
+                format: int64
+                type: integer
+              revision:
+                description: Revision is the hash of the rendered node configuration
+                  and image.
+                type: string
+              search:
+                description: PoolStatus counts one pool's Pods.
+                properties:
+                  desired:
+                    format: int32
+                    type: integer
+                  ready:
+                    format: int32
+                    type: integer
+                  updated:
+                    format: int32
+                    type: integer
+                  zones:
+                    items:
+                      description: ZoneStatus counts one zone's Pods.
+                      properties:
+                        desired:
+                          format: int32
+                          type: integer
+                        name:
+                          type: string
+                        ready:
+                          format: int32
+                          type: integer
+                        updated:
+                          format: int32
+                          type: integer
+                      required:
+                      - desired
+                      - name
+                      - ready
+                      - updated
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                required:
+                - desired
+                - ready
+                - updated
+                type: object
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

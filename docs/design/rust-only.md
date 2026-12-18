@@ -67,43 +67,46 @@ kind: OpenSearchServerless
 spec:
   image: registry/oss-node@sha256:...           # digest-pinned
   store:
-    s3:
+    s3:                                          # bucket and region cannot change
       bucket: b
       region: us-east-1
       endpoint: https://s3.us-east-1.amazonaws.com   # required by oss-node today
       credentialsSecretRef: {name: s3}           # immutable Secret: access-key-id, secret-access-key
-  membership: s3-lease                           # or kubernetes
-  nodeSettings: {}                               # opensearch.yml keys for every node
-  clusterSettings: {}                            # persisted through PUT _cluster/settings
+  membership: s3-lease                           # or kubernetes; cannot change
+  nodeSettings: {}                               # opensearch.yml keys for every node, string values
+  secretSettings:                                # node settings whose values are secret
+    serverless.node.security_ldap_bind_password: {secretRef: {name: ldap}, key: password}
+  clusterSettings: {}                            # JSON values, persisted through PUT _cluster/settings
   edge:                                          # optional extra listeners
     tls: {port: 9443, secretRef: {name: edge-tls}, clientCASecretRef: {name: ca}}
     h2c: {port: 9201}
     grpc: {port: 9202}
-  files:                                         # Secrets or ConfigMaps mounted read-only
-    - {name: ldap-ca, secretRef: {name: ldap-ca}, mountPath: /etc/oss/ldap}
-  security:                                      # optional native security plugin
-    enabled: true
+    h3: {port: 9443}                             # UDP, uses the tls certificate
+  files:                                         # Secrets or ConfigMaps, read-only at /etc/oss-files/<name>
+    - {name: ldap-ca, secretRef: {name: ldap-ca}}
+  security:                                      # present = native security plugin on
     adminSecretRef: {name: admin}                # username, password-hash (bcrypt), password
-    secretSettings:                              # node settings whose values are secret
-      serverless.node.security_ldap_bind_password: {secretRef: {name: ldap}, key: password}
   plugins:                                       # optional, OCI digests
     - {name: my-plugin, image: registry/p@sha256:...}
-  pools:
-    ingest:
-      resources: {...}
-      pageCache: {size: 4Gi}                     # emptyDir sizeLimit and page_cache_bytes
-      nodeSettings: {}                           # per-pool overrides
-      zones: {us-east-1a: {replicas: 2, minServing: 1}}
-    search: {...}
-  metrics: {prometheus: true}
+  ingest:
+    resources: {...}                             # CPU and >= 768Mi memory requested
+    pageCache: {size: 4Gi}                       # emptyDir sizeLimit and page_cache_bytes
+    nodeSettings: {}                             # per-pool overrides
+    zones: [{name: us-east-1a, replicas: 2, minServing: 1}]
+    nodeSelector: {}
+    tolerations: []
+  search: {...}
 status:
   observedGeneration: 3
   revision: 7c1e...                              # hash of the rendered node config
-  pools:
-    ingest: {ready: 2, desired: 2, zones: {...}}
+  ingest: {ready: 2, desired: 2, updated: 2, zones: [{name: us-east-1a, ...}]}
+  search: {...}
   clusterSettings: {generation: 3, keys: [a.b, c.d]}   # keys this operator owns
   conditions: [Ready, Progressing, Degraded, ClusterSettingsApplied]
 ```
+
+Prometheus scraping is always on: every Pod carries the `prometheus.io`
+annotations for `/_prometheus/metrics`, so the API has no switch for it.
 
 ### Rules
 
@@ -113,30 +116,54 @@ status:
   reach the node as env references and are named in the file through `${VAR}`
   substitution, so no secret value is stored in a spec, a ConfigMap or the
   status. It sets no `OSS_*` variable.
-- **Operator-owned keys.** `node.name`, `cluster.name`, `serverless.node.roles`,
-  the addresses and edge listeners, the store, the zone, `memory_bytes`, the
-  page-cache directory and size, the plugins directories and the membership
-  keys belong to the operator. Setting any of them in `nodeSettings` is refused
-  before any Pod is created, and the instance reports `InvalidSpec`. The
-  operator also checks every `serverless.*` key against the node settings
-  table of the oss-node revision it was built and tested with. An unknown
-  `serverless.*` key or a cluster setting would stop the node at boot, so it is
-  refused the same way. Other keys pass through, and the node logs any it
-  ignores.
+- **Operator-owned keys.** `node.name`, `cluster.name`, `node.attr.zone`,
+  stock's `network.host`, `http.host`, `http.port`, `transport.host` and
+  `transport.port`, `serverless.node.roles`, the addresses, the edge listener
+  addresses and certificates, the store keys (`serverless.node.store` and
+  `serverless.node.s3_*`), `memory_bytes`, the page-cache directory and size,
+  the plugins directories, the security admin keys, and everything under
+  `path.` and `force.` belong to the operator. `force.` is refused because the
+  node moves a `force.<key>` over `<key>`. Edge tuning keys such as
+  `edge_threads` pass. `api/v1alpha2/owned.go` holds the list and a test holds
+  the CEL rules to it.
+- **Node settings are node-local.** Every `serverless.*` key the node reads
+  from `opensearch.yml` is under `serverless.node.` or is
+  `serverless.membership.k8s.*` (which the operator owns). Any other
+  `serverless.*` key, such as `serverless.store.get_hedge.enabled` or
+  `serverless.membership.poll_ms`, is a registered cluster setting and the
+  node refuses to boot with it in the file, as it does for `index.*`. The API
+  server refuses those keys in `nodeSettings` and `secretSettings`, and points
+  to `clusterSettings`. It also refuses a key set both plainly and as a
+  secret. The operator checks every `serverless.node.*` key against the node
+  settings table of the oss-node revision it was built and tested with, and a
+  rendered key set for any key that is both a value and a group (`foo` with
+  `foo.bar`, across instance, pool and operator keys), and values for an
+  unclosed `${` or a `${VAR}` the Pod does not define, and reports
+  `InvalidSpec`, since each would stop the node at boot. Other keys pass through, and the node
+  logs any it ignores.
+- **Path-style addressing.** The node's S3 client always addresses the bucket
+  by path, so the API has no switch for it.
 - **Derived values.** `serverless.node.memory_bytes` is 75% of the Pod's memory
   request. The page-cache directory is an `emptyDir` whose `sizeLimit` and
   `page_cache_bytes` come from `pageCache.size` (1 GiB by default).
   `plugins_state_dir` is a writable `emptyDir`.
-- **Files and secrets.** `files` mounts Secrets and ConfigMaps read-only, so
-  file-valued settings (LDAP CA, SAML metadata, Kerberos keytab, edge
-  certificates) can name a path. `secretSettings` turns each value into an env
-  reference plus a `${VAR}` in the rendered file.
+- **Files and secrets.** `files` mounts each Secret or ConfigMap read-only at
+  `/etc/oss-files/<name>`, so file-valued settings (LDAP CA, SAML metadata,
+  Kerberos keytab) can name a path. The fixed directory means no mount can
+  cover the node's own paths or another mount. `secretSettings` turns each
+  value into an env reference plus a `${VAR}` in the rendered file. A value in
+  `nodeSettings` can name any Pod env variable as `${VAR}`, the S3 keys
+  included; whoever can edit the instance can already mount any Secret of the
+  namespace, so this adds no access.
 - **Node config changes roll Pods.** A change to `nodeSettings`, `files`,
   `edge`, `security` or the image makes a new revision and replaces Pods.
   Operational knobs belong in `clusterSettings`, which never roll Pods.
 - **Operational knobs are cluster settings.** `clusterSettings` is applied with
   `PUT _cluster/settings` (persistent) through the ingest Service after the
-  first ingest Pod is ready, and again when it changes. Status records the
+  first ingest Pod is ready, and again when it changes. Values are JSON.
+  `serverless.membership.*` keys are refused with `InvalidSpec`, since they
+  follow `spec.membership`; the controller checks this because CEL cannot read
+  JSON-valued maps. Status records the
   generation applied and the keys the operator owns. A key the operator owned
   and the spec no longer names is reset to `null`. Keys it never owned are
   left alone. With the security plugin on, the call uses the admin
@@ -168,7 +195,11 @@ status:
 - **Membership.** With `kubernetes`, the operator creates a headless Service
   that publishes not-ready addresses and has a port named `transport`. It also
   creates a ServiceAccount with a Role to get, list and watch EndpointSlices
-  for the Pods, and sets `serverless.membership.kubernetes.service`.
+  for the Pods. `serverless.membership.provider`,
+  `serverless.membership.kubernetes.service` and
+  `serverless.membership.kubernetes.pod_name_is_node_id` are cluster settings
+  the node reads once at start, so the operator must persist them before the
+  first Pod boots; slice 5 designs that ordering.
 - **Deletion** removes Pods, Services, PDBs, ConfigMaps and the runtime
   ServiceAccount and Role. It never touches the bucket or the user's Secrets.
   The `<instance-uid>/` prefix stays in the bucket. Removing it is the
@@ -181,9 +212,10 @@ watched namespace. The node features without operator wiring today (replication,
 ML runtimes, notifications, geospatial hosts) pass through `nodeSettings` and
 `files`.
 
-Kept from v1alpha1: per-zone floors and PDBs, node profiles (dedicated hosts,
-taints, tolerations), immutable-Secret UID pinning, digest-pinned images,
-gated Pod creation with a provisioning timeout, and the envtest harness.
+Kept from v1alpha1: per-zone floors and PDBs, placement by `nodeSelector` and
+tolerations, immutable-Secret UID pinning, digest-pinned images, and the
+envtest harness. Named node profiles and free-form affinity are dropped until
+someone needs more than a node selector.
 
 Dropped: the Java runtime and image tooling, keystore and JVM settings, Java
 security reload, TLS rollover by Pod replacement (the edge reloads certificates
@@ -215,3 +247,33 @@ back as a Rust-shaped feature when a measurement shows it is needed.
 The operator always passes `node.attr.zone`. Today's main node logs that it
 ignores the key and starts. It takes effect when feature/ebs-mode merges zone
 awareness into opensearch-serverless main.
+
+### API review (slice 1)
+
+Two independent reviews of the first v1alpha2 draft both asked for fixes
+before merge, and agreed on the main ones: the owned-key rule refused edge,
+membership and store tuning keys while missing `force.` and stock's listen
+address keys; mount paths could cover the node's own directories or each
+other; map keys and zone names were unchecked; pools as a map of structs went
+against API conventions. The API now names owned keys exactly, refuses
+`force.` and the stock address keys, mounts files under a fixed directory,
+checks setting keys, zone names, bucket, region and endpoint, makes bucket and
+region immutable, adds an HTTP/3 listener, enforces the CPU and 768Mi memory
+request, refuses a key set both plainly and as a secret, splits pools into
+`ingest` and `search` fields with zones as a list, and takes cluster settings
+as JSON values so lists and numbers need no later change.
+
+A second round on the revised API split: one review said merge, with a few
+cheap tightenings (status pools as `ingest`/`search` fields with zone lists,
+membership immutable, a page-cache floor, plugin names as the node's ids);
+the other said fix first, because `serverless.store.*` and
+`serverless.membership.*` are registered cluster settings that stop the node
+at boot when they appear in `opensearch.yml`, and `pathStyleAccess` had no
+node setting behind it. Both sets of points are taken: node settings now
+refuse `serverless.*` keys outside `serverless.node.` and `index.*` keys,
+`pathStyleAccess` is gone, and the tightenings are in.
+
+The two reviews disagreed, so a third decided: merge. It found no bug left
+and suggested a stricter key pattern (no empty segments), which is in, and
+controller checks for keys that are both a value and a group and for bad
+`${VAR}` placeholders, which the rules above now list.
