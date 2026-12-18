@@ -158,6 +158,10 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 	pageCache := resource.NewQuantity(pageCacheBytes(pool), resource.BinarySI)
 	dataLimit := pageCache.DeepCopy()
 	dataLimit.Add(resource.MustParse("1Gi"))
+	// The node keeps a private copy of each native library under plugins_dir.
+	for range spec.Plugins {
+		dataLimit.Add(pluginVolumeLimit)
+	}
 	volumes := []corev1.Volume{
 		{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: ConfigMapName(instance, role, revision)}}}},
@@ -210,6 +214,11 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 		// The provider reads EndpointSlices with the Pod's token.
 		account, mountToken = NodeAccountName(instance), true
 	}
+	containerSecurity := &corev1.SecurityContext{AllowPrivilegeEscalation: &escalate, ReadOnlyRootFilesystem: &readOnly,
+		Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}
+	initContainers, pluginVolumes, pluginMounts := pluginDelivery(spec, containerSecurity)
+	volumes = append(volumes, pluginVolumes...)
+	mounts = append(mounts, pluginMounts...)
 	grace, user := drainGrace, uid
 	affinity := &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
 		NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{
@@ -226,6 +235,7 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 			ServiceAccountName:            account,
 			AutomountServiceAccountToken:  &mountToken,
 			Volumes:                       volumes,
+			InitContainers:                initContainers,
 			Containers: []corev1.Container{{
 				Name:           "oss-node",
 				Image:          spec.Image,
@@ -240,8 +250,7 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 				// the log tail becomes the termination message the status shows.
 				TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 				Lifecycle:                &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{lifecycle.Binary}}}},
-				SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &escalate, ReadOnlyRootFilesystem: &readOnly,
-					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
+				SecurityContext:          containerSecurity,
 			}},
 		},
 	}

@@ -78,8 +78,8 @@ func Validate(instance *v1alpha2.OpenSearchServerless) error {
 	if !instanceName.MatchString(instance.Name) {
 		return fmt.Errorf("metadata.name: %q must be a DNS label of at most 42 characters, starting with a letter, so the Service, ConfigMap and label names built from it stay valid", instance.Name)
 	}
-	if len(spec.Plugins) > 0 {
-		return fmt.Errorf("plugins: not supported by this operator version yet")
+	if err := validatePluginPolicy(spec); err != nil {
+		return err
 	}
 	if spec.Membership == v1alpha2.MembershipKubernetes && spec.Ingest == nil {
 		return fmt.Errorf("membership: kubernetes is persisted through the ingest pool, so it needs one")
@@ -256,7 +256,8 @@ func nodeSettings(instance *v1alpha2.OpenSearchServerless, role string) map[stri
 		owned["serverless.node.security_admin_user"] = "${" + envAdminUser + "}"
 		owned["serverless.node.security_admin_hash"] = "${" + envAdminHash + "}"
 	}
-	if len(spec.Plugins) > 0 {
+	if policy := renderedPolicy(spec); policy != "" {
+		owned["serverless.node.plugins"] = policy
 		owned["serverless.node.plugins_dir"] = pluginsDir
 		owned["serverless.node.plugins_state_dir"] = pluginsState
 	}

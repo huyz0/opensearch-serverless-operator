@@ -10,6 +10,10 @@ const (
 	Ready = "ready"
 	// Drain drains the node; the helper also drains with no argument.
 	Drain = "drain"
+	// Copy copies a file, or a directory tree of regular files, into a
+	// directory: "copy <source> <directory>". It delivers plugin files from
+	// a plugin image, which need hold no tool of its own.
+	Copy = "copy"
 	// EnvUser and EnvPassword carry the security admin's credentials. When
 	// EnvUser is set, the helper sends both as basic auth.
 	EnvUser     = "SECURITY_ADMIN_USER"

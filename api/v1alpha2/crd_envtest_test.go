@@ -91,6 +91,7 @@ func fullInstance(name string) *v1alpha2.OpenSearchServerless {
 	}
 	i.Spec.Security = &v1alpha2.Security{AdminSecretRef: v1alpha2.LocalReference{Name: "admin"}}
 	i.Spec.Plugins = []v1alpha2.Plugin{{Name: "my-plugin", Image: "registry.example/plugin" + digest}}
+	i.Spec.PluginPolicy = &apiextensionsv1.JSON{Raw: []byte(`{"plugins":[{"id":"my-plugin","tier":"native","library":"/etc/oss-plugins/my-plugin/libp.so","sha256":"` + strings.Repeat("a", 64) + `"}]}`)}
 	i.Spec.Ingest.Zones = []v1alpha2.Zone{{Name: "us-east-1a", Replicas: 2, MinServing: 1}, {Name: "us-east-1b", Replicas: 1}}
 	i.Spec.Ingest.NodeSettings = v1alpha2.NodeSettings{"serverless.node.jobs": "8"}
 	i.Spec.Ingest.PageCache = &v1alpha2.PageCache{Size: &size}

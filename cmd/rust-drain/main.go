@@ -1,6 +1,7 @@
 // Command rust-drain calls the Rust node's local lifecycle routes: with no
 // argument or "drain" it drains the node on Pod shutdown; with "ready" it is
-// the readiness probe; anything else fails without calling the node. When
+// the readiness probe; with "copy <source> <directory>" it copies plugin
+// files out of a plugin image; anything else fails without calling the node. When
 // SECURITY_ADMIN_USER and SECURITY_ADMIN_PASSWORD are set, both calls carry
 // them, because the node's security plugin guards these routes too.
 package main
@@ -65,6 +66,8 @@ func run(endpoint string, args []string, client *http.Client, creds credentials)
 		command = args[0]
 	}
 	switch {
+	case command == lifecycle.Copy && len(args) == 3:
+		return copyTree(args[1], args[2])
 	case len(args) > 1:
 		return fmt.Errorf("unexpected arguments %q", args[1:])
 	case command == lifecycle.Ready:

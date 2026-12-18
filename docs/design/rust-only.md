@@ -239,6 +239,28 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   is readable by more users than Pod logs, so a node refusal that echoes a
   setting value would show it there. Follow-up: check that the node's boot
   refusals never quote a value, and pin that with a node-side test.
+- **Plugins.** `pluginPolicy` is the node's plugin policy, rendered compact
+  into `serverless.node.plugins`; `plugins` lists digest-pinned images that
+  carry native libraries under `/plugin/`. A first init container from the
+  node image puts the static `oss-rust-drain` in a shared volume, and one
+  init container per plugin runs it inside the plugin image (`copy /plugin
+  /out`), so the image needs no tool and none of its code runs; regular files
+  only, symlinks refused, 512 MiB per plugin. The node mounts each at
+  `/etc/oss-plugins/<name>/` read-only and checks each library's sha256 or
+  signature itself before loading. The operator checks only what the node
+  would refuse at start or what only the spec can tell: 256 KiB, the
+  `{"plugins": [...]}` shape, 64 entries, unique ids, each library under a
+  listed plugin's directory with a sha256 or a signer, and every listed image
+  used. WASM modules come from the store and gRPC plugins name an endpoint,
+  so neither needs an image. A policy change rolls Pods. Decision by two
+  independent reviews, both for init-container copies over image volumes
+  (feature gate off by default through 1.33), the Java-era ORAS installer
+  (bypasses kubelet pulls and pull secrets, adds a second trust root) and
+  `files` mounts (1 MiB, too small for a library). Checked on k3s with RustFS
+  (provisional): the echo test library loaded as a ready native plugin. The
+  node reads its private-copy directory from `OSS_PLUGINS_DIR` directly, not
+  from `serverless.node.plugins_dir`, and logs that the setting was read by
+  nothing, so the copies land in `/tmp`; that is a node follow-up.
 - **Membership.** With `kubernetes`, the operator creates a headless Service
   that publishes not-ready addresses and has a port named `transport`. It also
   creates a ServiceAccount with a Role to get, list and watch EndpointSlices
@@ -304,8 +326,8 @@ back as a Rust-shaped feature when a measurement shows it is needed.
    and a live replacement under load.
 4. `clusterSettings` applied and reconciled through the API.
 5. Features: HTTP TLS and h2c/gRPC, the security plugin, the kubernetes
-   membership provider (RBAC for EndpointSlices), OCI plugins (reusing the
-   installer init container), Prometheus scrape annotations.
+   membership provider (RBAC for EndpointSlices), OCI plugins (init containers
+   copying files out of digest-pinned images), Prometheus scrape annotations.
 6. Delete v1alpha1, the Java controller, `internal/java`, `internal/rollout`,
    `internal/security`, `internal/tlsconfig`, `internal/plugins` (Java
    packaging), `java/`, the Java runtime images and tools, and the Java docs.
