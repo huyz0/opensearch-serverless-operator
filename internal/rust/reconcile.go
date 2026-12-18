@@ -37,8 +37,6 @@ type Reconciler struct {
 	// settingsFailedAt holds back the next PUT after a failure. One worker
 	// reconciles, so it needs no lock.
 	settingsFailedAt map[types.UID]time.Time
-	// accessReady marks instances whose membership access exists.
-	accessReady map[types.UID]bool
 	// adminChecked is, per instance, the admin Secret UID whose password was
 	// checked against its hash. The Secret is immutable, so one bcrypt
 	// comparison per UID is enough.
@@ -80,7 +78,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 	if instance.DeletionTimestamp != nil {
 		delete(r.settingsFailedAt, instance.UID)
 		delete(r.adminChecked, instance.UID)
-		delete(r.accessReady, instance.UID)
 		// Owner references remove every object; the bucket is never touched.
 		return ctrl.Result{}, nil
 	}

@@ -81,6 +81,9 @@ func Validate(instance *v1alpha2.OpenSearchServerless) error {
 	if len(spec.Plugins) > 0 {
 		return fmt.Errorf("plugins: not supported by this operator version yet")
 	}
+	if spec.Membership == v1alpha2.MembershipKubernetes && spec.Ingest == nil {
+		return fmt.Errorf("membership: kubernetes is persisted through the ingest pool, so it needs one")
+	}
 	for _, key := range sortedKeys(spec.ClusterSettings) {
 		if strings.HasPrefix(key, "serverless.membership.") {
 			return fmt.Errorf("clusterSettings: %s follows spec.membership and cannot be set", key)

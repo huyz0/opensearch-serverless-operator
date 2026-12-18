@@ -8,7 +8,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
@@ -38,35 +37,28 @@ func NodeAccess(instance *v1alpha2.OpenSearchServerless) []client.Object {
 	}
 }
 
-// ensureNodeAccess creates the node's membership access once per instance.
-// Membership cannot change, so the objects are never updated or pruned; the
-// owner reference removes them with the instance. An existing object must be
-// this instance's and grant what NodeAccess grants.
+// ensureNodeAccess makes sure the node's membership access exists, every
+// pass: a deleted ServiceAccount would stop every Pod create, and a deleted
+// Role every node boot. Membership cannot change, so the objects are never
+// updated or pruned; the owner reference removes them with the instance. An
+// existing object must be this instance's and grant what NodeAccess grants.
 func (r *Reconciler) ensureNodeAccess(ctx context.Context, instance *v1alpha2.OpenSearchServerless) error {
-	objects := NodeAccess(instance)
-	if objects == nil || r.accessReady[instance.UID] {
-		return nil
-	}
-	for _, want := range objects {
-		err := r.Create(ctx, want)
-		if err == nil {
+	for _, want := range NodeAccess(instance) {
+		have := want.DeepCopyObject().(client.Object)
+		err := r.Direct.Get(ctx, client.ObjectKeyFromObject(want), have)
+		if apierrors.IsNotFound(err) {
+			if err := ignoreExists(r.Create(ctx, want)); err != nil {
+				return fmt.Errorf("create %T %s: %w", want, want.GetName(), err)
+			}
 			continue
 		}
-		if !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create %T %s: %w", want, want.GetName(), err)
-		}
-		have := want.DeepCopyObject().(client.Object)
-		if err := r.Direct.Get(ctx, client.ObjectKeyFromObject(want), have); err != nil {
+		if err != nil {
 			return err
 		}
 		if !ownedBy(have, want) || !sameGrant(have, want) {
 			return fmt.Errorf("%T %s exists and is not this instance's", want, want.GetName())
 		}
 	}
-	if r.accessReady == nil {
-		r.accessReady = map[types.UID]bool{}
-	}
-	r.accessReady[instance.UID] = true
 	return nil
 }
 

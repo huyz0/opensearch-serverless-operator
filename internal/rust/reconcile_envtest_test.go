@@ -643,10 +643,34 @@ func TestReconcileRollsOnceOntoKubernetesMembership(t *testing.T) {
 	if c := meta.FindStatusCondition(got.Status.Conditions, ConditionProgressing); c == nil || c.Status != metav1.ConditionTrue {
 		t.Fatalf("no roll onto the provider: %+v", c)
 	}
-	// Persisted once: later passes send nothing more.
-	k.reconcile()
+	// Drive the roll: new Pods turn ready, old ones go. It ends once, with
+	// every Pod at one revision and no further PUT.
+	settled := false
+	for step := 0; step < 60 && !settled; step++ {
+		k.reconcile()
+		k.readyAll(k.now.Add(-time.Minute))
+		c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionProgressing)
+		settled = c != nil && c.Status == metav1.ConditionFalse
+	}
+	final := k.instance().Status.Revision
+	if !settled || final != got.Status.Revision {
+		t.Fatalf("roll settled %v at %s, want %s", settled, final, got.Status.Revision)
+	}
+	for _, p := range k.pods() {
+		if p.Labels[LabelRevision] != final {
+			t.Fatalf("Pod %s at %s after the roll", p.Name, p.Labels[LabelRevision])
+		}
+	}
 	if len(k.settings.bodies) != 1 {
 		t.Fatalf("%d settings PUTs", len(k.settings.bodies))
+	}
+	// Access deleted out of band comes back on the next pass.
+	if err := k.c.Delete(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "demo-node", Namespace: "default"}}); err != nil {
+		t.Fatal(err)
+	}
+	k.reconcile()
+	if err := k.c.Get(ctx, key, &corev1.ServiceAccount{}); err != nil {
+		t.Fatalf("ServiceAccount not recreated: %v", err)
 	}
 }
 

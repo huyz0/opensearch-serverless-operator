@@ -262,6 +262,13 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   save one roll of an empty fleet), or leaving it unsupported. Checked on k3s
   with RustFS (provisional): the instance rolled once, the nodes log
   `seam membership runs kubernetes`, and writes and searches work.
+  The image must be built with the node's `kubernetes` feature: on one
+  without it every rolled Pod refuses to boot (the crash message says why),
+  and recovery is a manual `PUT _cluster/settings` resetting the three keys
+  to null through a node that still runs. A lost `status.membership` (a
+  status rewrite or restore) rolls the fleet twice: back to the s3-lease
+  revision, then forward after the repeat PUT. kubernetes needs an ingest
+  pool; without one the operator refuses the spec.
 - **Deletion** removes Pods, Services, PDBs, ConfigMaps and the runtime
   ServiceAccount and Role. It never touches the bucket or the user's Secrets.
   The `<instance-uid>/` prefix stays in the bucket. Removing it is the

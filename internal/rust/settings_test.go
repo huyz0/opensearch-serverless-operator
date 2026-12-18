@@ -91,7 +91,8 @@ func TestWantedSettingsAddTheKubernetesProvider(t *testing.T) {
 	i.Name = "demo"
 	i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"a.b": {Raw: []byte(`1`)}}
 	i.Spec.Membership = v1alpha2.MembershipS3Lease
-	if got := wantedSettings(i); len(got) != 1 || settingsHash(got) != settingsHash(i.Spec.ClusterSettings) {
+	// The hash an s3-lease instance had before kubernetes membership existed.
+	if got := wantedSettings(i); len(got) != 1 || settingsHash(got) != "5f29b12d3ad4314c" {
 		t.Fatalf("s3-lease wants %v", got)
 	}
 	i.Spec.Membership = v1alpha2.MembershipKubernetes
