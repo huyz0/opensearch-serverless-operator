@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -28,12 +29,14 @@ import (
 // fakeSettings records each PUT _cluster/settings and fails while fail is set.
 type fakeSettings struct {
 	urls, bodies []string
+	admins       []*adminCredentials
 	fail         error
 	// during runs inside a PUT, as a user editing the spec meanwhile would.
 	during func()
 }
 
-func (f *fakeSettings) PutClusterSettings(_ context.Context, url string, body []byte) error {
+func (f *fakeSettings) PutClusterSettings(_ context.Context, url string, admin *adminCredentials, body []byte) error {
+	f.admins = append(f.admins, admin)
 	f.urls = append(f.urls, url)
 	f.bodies = append(f.bodies, string(body))
 	if f.during != nil {
@@ -516,5 +519,64 @@ func TestReconcileResendsARevertedSpecAfterAnUnknownOutcome(t *testing.T) {
 	k.reconcile()
 	if len(k.settings.bodies) != sent+1 || k.lastBody() != `{"persistent":{"k.k":1}}` {
 		t.Fatalf("after reverting sent %d: %s", len(k.settings.bodies)-sent, k.lastBody())
+	}
+}
+
+func (k *cluster) secret(name string, immutable bool, data map[string]string) *corev1.Secret {
+	k.t.Helper()
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Immutable: &immutable, StringData: data}
+	if err := k.c.Create(context.Background(), secret); err != nil {
+		k.t.Fatal(err)
+	}
+	return secret
+}
+
+func TestReconcileRunsSecurityWithAPinnedAdminSecret(t *testing.T) {
+	k := newCluster(t)
+	hash, err := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := map[string]string{"username": "admin", "password": "pw", "password-hash": string(hash)}
+	k.secret("admin-mutable", false, admin)
+	k.secret("admin-nohash", true, map[string]string{"username": "admin", "password": "pw"})
+	k.secret("admin-wrong", true, map[string]string{"username": "admin", "password": "other", "password-hash": string(hash)})
+	i := smallInstance()
+	i.Spec.Security = &v1alpha2.Security{AdminSecretRef: v1alpha2.LocalReference{Name: "admin-mutable"}}
+	i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"a.b": {Raw: []byte(`1`)}}
+	k.create(i)
+	for _, refused := range []struct{ name, message string }{
+		{"admin-mutable", "admin Secret admin-mutable must be immutable"},
+		{"admin-nohash", "admin Secret admin-nohash needs password-hash"},
+		{"admin-wrong", "admin Secret admin-wrong: password does not match password-hash"},
+	} {
+		k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.Security.AdminSecretRef.Name = refused.name })
+		k.reconcile()
+		if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady); c == nil || c.Reason != "CredentialsUnavailable" || c.Message != refused.message {
+			t.Fatalf("%s: condition %+v", refused.name, c)
+		}
+		if pods := k.pods(); len(pods) != 0 {
+			t.Fatalf("%s: %d Pods created", refused.name, len(pods))
+		}
+	}
+	k.secret("admin", true, admin)
+	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.Security.AdminSecretRef.Name = "admin" })
+	for step := 0; step < 4; step++ {
+		k.reconcile()
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.reconcile()
+	if len(k.settings.admins) != 1 || k.settings.admins[0] == nil || k.settings.admins[0].user != "admin" || k.settings.admins[0].password != "pw" {
+		t.Fatalf("settings PUT credentials %+v", k.settings.admins)
+	}
+	first := k.instance().Status.Revision
+	// Replacing the Secret under the same name rolls the Pods, which read it at start.
+	if err := k.c.Delete(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "admin", Namespace: "default"}}); err != nil {
+		t.Fatal(err)
+	}
+	k.secret("admin", true, admin)
+	k.reconcile()
+	if k.instance().Status.Revision == first {
+		t.Fatal("a replaced admin Secret did not change the revision")
 	}
 }
