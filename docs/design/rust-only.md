@@ -71,9 +71,8 @@ spec:
       bucket: b
       region: us-east-1
       endpoint: https://s3.us-east-1.amazonaws.com   # required by oss-node today
-      pathStyleAccess: false                     # serverless.store.path_style_access
       credentialsSecretRef: {name: s3}           # immutable Secret: access-key-id, secret-access-key
-  membership: s3-lease                           # or kubernetes
+  membership: s3-lease                           # or kubernetes; cannot change
   nodeSettings: {}                               # opensearch.yml keys for every node, string values
   secretSettings:                                # node settings whose values are secret
     serverless.node.security_ldap_bind_password: {secretRef: {name: ldap}, key: password}
@@ -100,8 +99,8 @@ spec:
 status:
   observedGeneration: 3
   revision: 7c1e...                              # hash of the rendered node config
-  pools:
-    ingest: {ready: 2, desired: 2, zones: {...}}
+  ingest: {ready: 2, desired: 2, updated: 2, zones: [{name: us-east-1a, ...}]}
+  search: {...}
   clusterSettings: {generation: 3, keys: [a.b, c.d]}   # keys this operator owns
   conditions: [Ready, Progressing, Degraded, ClusterSettingsApplied]
 ```
@@ -120,22 +119,28 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
 - **Operator-owned keys.** `node.name`, `cluster.name`, `node.attr.zone`,
   stock's `network.host`, `http.host`, `http.port`, `transport.host` and
   `transport.port`, `serverless.node.roles`, the addresses, the edge listener
-  addresses and certificates, the store (`serverless.node.s3_*`,
-  `serverless.node.store`, `serverless.store.{type,path,bucket,region,endpoint,path_style_access}`),
-  `memory_bytes`, the page-cache directory and size, the plugins directories,
-  the security admin keys, `serverless.membership.provider` and everything
-  under `path.`, `force.`, `serverless.membership.kubernetes.` and
-  `serverless.membership.k8s.` belong to the operator. `force.` is refused
-  because the node moves a `force.<key>` over `<key>`. Edge, membership and
-  store tuning keys (`edge_threads`, `membership.poll_ms`,
-  `store.get_hedge.*`) pass. The API server refuses an owned key in
-  `nodeSettings`, a pool's `nodeSettings` or `secretSettings`
-  (`api/v1alpha2/owned.go` holds the list and a test holds the CEL rules to
-  it), and a key set both plainly and as a secret. The operator also checks
-  every `serverless.node.*` key against the node settings table of the
-  oss-node revision it was built and tested with, and reports `InvalidSpec`
-  for an unknown one, since it would stop the node at boot. Other keys pass
-  through, and the node logs any it ignores.
+  addresses and certificates, the store keys (`serverless.node.store` and
+  `serverless.node.s3_*`), `memory_bytes`, the page-cache directory and size,
+  the plugins directories, the security admin keys, and everything under
+  `path.` and `force.` belong to the operator. `force.` is refused because the
+  node moves a `force.<key>` over `<key>`. Edge tuning keys such as
+  `edge_threads` pass. `api/v1alpha2/owned.go` holds the list and a test holds
+  the CEL rules to it.
+- **Node settings are node-local.** Every `serverless.*` key the node reads
+  from `opensearch.yml` is under `serverless.node.` or is
+  `serverless.membership.k8s.*` (which the operator owns). Any other
+  `serverless.*` key, such as `serverless.store.get_hedge.enabled` or
+  `serverless.membership.poll_ms`, is a registered cluster setting and the
+  node refuses to boot with it in the file, as it does for `index.*`. The API
+  server refuses those keys in `nodeSettings` and `secretSettings`, and points
+  to `clusterSettings`. It also refuses a key set both plainly and as a
+  secret. The operator checks every `serverless.node.*` key against the node
+  settings table of the oss-node revision it was built and tested with, and a
+  key that is a parent of one it renders, and reports `InvalidSpec`, since
+  either would stop the node at boot. Other keys pass through, and the node
+  logs any it ignores.
+- **Path-style addressing.** The node's S3 client always addresses the bucket
+  by path, so the API has no switch for it.
 - **Derived values.** `serverless.node.memory_bytes` is 75% of the Pod's memory
   request. The page-cache directory is an `emptyDir` whose `sizeLimit` and
   `page_cache_bytes` come from `pageCache.size` (1 GiB by default).
@@ -153,7 +158,10 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   Operational knobs belong in `clusterSettings`, which never roll Pods.
 - **Operational knobs are cluster settings.** `clusterSettings` is applied with
   `PUT _cluster/settings` (persistent) through the ingest Service after the
-  first ingest Pod is ready, and again when it changes. Status records the
+  first ingest Pod is ready, and again when it changes. Values are JSON.
+  `serverless.membership.*` keys are refused with `InvalidSpec`, since they
+  follow `spec.membership`; the controller checks this because CEL cannot read
+  JSON-valued maps. Status records the
   generation applied and the keys the operator owns. A key the operator owned
   and the spec no longer names is reset to `null`. Keys it never owned are
   left alone. With the security plugin on, the call uses the admin
@@ -248,3 +256,13 @@ region immutable, adds an HTTP/3 listener, enforces the CPU and 768Mi memory
 request, refuses a key set both plainly and as a secret, splits pools into
 `ingest` and `search` fields with zones as a list, and takes cluster settings
 as JSON values so lists and numbers need no later change.
+
+A second round on the revised API split: one review said merge, with a few
+cheap tightenings (status pools as `ingest`/`search` fields with zone lists,
+membership immutable, a page-cache floor, plugin names as the node's ids);
+the other said fix first, because `serverless.store.*` and
+`serverless.membership.*` are registered cluster settings that stop the node
+at boot when they appear in `opensearch.yml`, and `pathStyleAccess` had no
+node setting behind it. Both sets of points are taken: node settings now
+refuse `serverless.*` keys outside `serverless.node.` and `index.*` keys,
+`pathStyleAccess` is gone, and the tightenings are in.

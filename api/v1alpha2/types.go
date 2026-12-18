@@ -75,11 +75,6 @@ type S3Store struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^https?://[^/?#@\s]+/?$`
 	Endpoint string `json:"endpoint"`
-	// PathStyleAccess addresses the bucket in the path rather than the host
-	// name (serverless.store.path_style_access), as most S3-compatible
-	// services need.
-	// +optional
-	PathStyleAccess bool `json:"pathStyleAccess,omitempty"`
 	// CredentialsSecretRef names an immutable Secret with access-key-id and
 	// secret-access-key. The operator pins its UID; replacing it rolls Pods.
 	// +required
@@ -160,7 +155,7 @@ type Security struct {
 // Plugin installs one oss-node plugin from a digest-pinned OCI image.
 type Plugin struct {
 	// +required
-	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9_-]{0,40}$`
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9_-]{1,40}$`
 	Name string `json:"name"`
 	// +required
 	// +kubebuilder:validation:Pattern=`^.+@sha256:[a-f0-9]{64}$`
@@ -187,6 +182,7 @@ type Zone struct {
 }
 
 // PageCache sizes the node's disk page-cache tier.
+// +kubebuilder:validation:XValidation:rule="!has(self.size) || quantity(string(self.size)).compareTo(quantity('1Mi')) >= 0",message="pageCache.size is at least 1Mi"
 type PageCache struct {
 	// Size is the tier's size and the sizeLimit of its emptyDir. Default 1Gi.
 	// +optional
@@ -197,14 +193,16 @@ type PageCache struct {
 // the way opensearch.yml's flat form takes it. A value may name a Pod
 // environment variable as ${VAR}, which includes the operator's own, such as
 // the S3 keys: whoever can edit the instance can already read those Secrets.
-// +kubebuilder:validation:XValidation:rule="self.all(k, !(k in ['node.name', 'cluster.name', 'node.attr.zone', 'network.host', 'http.host', 'http.port', 'transport.host', 'transport.port', 'serverless.node.roles', 'serverless.node.advertise_addr', 'serverless.node.base', 'serverless.node.http_addr', 'serverless.node.transport_addr', 'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes', 'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes', 'serverless.node.plugins', 'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir', 'serverless.node.security', 'serverless.node.security_admin_user', 'serverless.node.security_admin_hash', 'serverless.node.edge_tls_addr', 'serverless.node.edge_tls_cert', 'serverless.node.edge_tls_key', 'serverless.node.edge_tls_client_ca', 'serverless.node.edge_h2c_addr', 'serverless.node.edge_grpc_addr', 'serverless.node.edge_h3_addr', 'serverless.node.s3_access_key', 'serverless.node.s3_bucket', 'serverless.node.s3_endpoint', 'serverless.node.s3_region', 'serverless.node.s3_secret_key', 'serverless.store.type', 'serverless.store.path', 'serverless.store.bucket', 'serverless.store.region', 'serverless.store.endpoint', 'serverless.store.path_style_access', 'serverless.membership.provider']) && !k.startsWith('path.') && !k.startsWith('force.') && !k.startsWith('serverless.membership.kubernetes.') && !k.startsWith('serverless.membership.k8s.'))",message="a key the operator sets itself cannot be overridden"
+// +kubebuilder:validation:XValidation:rule="self.all(k, !(k in ['node.name', 'cluster.name', 'node.attr.zone', 'network.host', 'http.host', 'http.port', 'transport.host', 'transport.port', 'serverless.node.roles', 'serverless.node.advertise_addr', 'serverless.node.base', 'serverless.node.http_addr', 'serverless.node.transport_addr', 'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes', 'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes', 'serverless.node.plugins', 'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir', 'serverless.node.security', 'serverless.node.security_admin_user', 'serverless.node.security_admin_hash', 'serverless.node.edge_tls_addr', 'serverless.node.edge_tls_cert', 'serverless.node.edge_tls_key', 'serverless.node.edge_tls_client_ca', 'serverless.node.edge_h2c_addr', 'serverless.node.edge_grpc_addr', 'serverless.node.edge_h3_addr', 'serverless.node.s3_access_key', 'serverless.node.s3_bucket', 'serverless.node.s3_endpoint', 'serverless.node.s3_region', 'serverless.node.s3_secret_key']) && !k.startsWith('path.') && !k.startsWith('force.'))",message="a key the operator sets itself cannot be overridden"
+// +kubebuilder:validation:XValidation:rule="self.all(k, (!k.startsWith('serverless.') || k.startsWith('serverless.node.')) && !k.startsWith('index.'))",message="serverless.* keys outside serverless.node. and index.* keys are cluster or index settings: use clusterSettings"
 // +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$'))",message="setting keys are dotted names of letters, digits, '_', '-' and '.'"
 // +kubebuilder:validation:MaxProperties=256
 type NodeSettings map[string]string
 
 // SecretSettings are node settings whose values come from Secrets. They reach
 // the node as environment references, never in a spec or ConfigMap.
-// +kubebuilder:validation:XValidation:rule="self.all(k, !(k in ['node.name', 'cluster.name', 'node.attr.zone', 'network.host', 'http.host', 'http.port', 'transport.host', 'transport.port', 'serverless.node.roles', 'serverless.node.advertise_addr', 'serverless.node.base', 'serverless.node.http_addr', 'serverless.node.transport_addr', 'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes', 'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes', 'serverless.node.plugins', 'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir', 'serverless.node.security', 'serverless.node.security_admin_user', 'serverless.node.security_admin_hash', 'serverless.node.edge_tls_addr', 'serverless.node.edge_tls_cert', 'serverless.node.edge_tls_key', 'serverless.node.edge_tls_client_ca', 'serverless.node.edge_h2c_addr', 'serverless.node.edge_grpc_addr', 'serverless.node.edge_h3_addr', 'serverless.node.s3_access_key', 'serverless.node.s3_bucket', 'serverless.node.s3_endpoint', 'serverless.node.s3_region', 'serverless.node.s3_secret_key', 'serverless.store.type', 'serverless.store.path', 'serverless.store.bucket', 'serverless.store.region', 'serverless.store.endpoint', 'serverless.store.path_style_access', 'serverless.membership.provider']) && !k.startsWith('path.') && !k.startsWith('force.') && !k.startsWith('serverless.membership.kubernetes.') && !k.startsWith('serverless.membership.k8s.'))",message="a key the operator sets itself cannot be overridden"
+// +kubebuilder:validation:XValidation:rule="self.all(k, !(k in ['node.name', 'cluster.name', 'node.attr.zone', 'network.host', 'http.host', 'http.port', 'transport.host', 'transport.port', 'serverless.node.roles', 'serverless.node.advertise_addr', 'serverless.node.base', 'serverless.node.http_addr', 'serverless.node.transport_addr', 'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes', 'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes', 'serverless.node.plugins', 'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir', 'serverless.node.security', 'serverless.node.security_admin_user', 'serverless.node.security_admin_hash', 'serverless.node.edge_tls_addr', 'serverless.node.edge_tls_cert', 'serverless.node.edge_tls_key', 'serverless.node.edge_tls_client_ca', 'serverless.node.edge_h2c_addr', 'serverless.node.edge_grpc_addr', 'serverless.node.edge_h3_addr', 'serverless.node.s3_access_key', 'serverless.node.s3_bucket', 'serverless.node.s3_endpoint', 'serverless.node.s3_region', 'serverless.node.s3_secret_key']) && !k.startsWith('path.') && !k.startsWith('force.'))",message="a key the operator sets itself cannot be overridden"
+// +kubebuilder:validation:XValidation:rule="self.all(k, (!k.startsWith('serverless.') || k.startsWith('serverless.node.')) && !k.startsWith('index.'))",message="serverless.* keys outside serverless.node. and index.* keys are cluster or index settings: use clusterSettings"
 // +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$'))",message="setting keys are dotted names of letters, digits, '_', '-' and '.'"
 // +kubebuilder:validation:MaxProperties=64
 type SecretSettings map[string]SecretKeyReference
@@ -219,8 +217,8 @@ type Pool struct {
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=16
 	Zones []Zone `json:"zones"`
-	// Resources must request CPU and at least 768Mi of memory. The node's
-	// memory budget is 75% of the memory request.
+	// Resources must request CPU and at least 768Mi of memory; limits alone
+	// are not enough. The node's memory budget is 75% of the memory request.
 	// +required
 	Resources corev1.ResourceRequirements `json:"resources"`
 	// +optional
@@ -257,8 +255,10 @@ type OpenSearchServerlessSpec struct {
 	// Membership selects how nodes find each other: s3-lease (the default,
 	// leases alone) or kubernetes (EndpointSlices of a headless Service).
 	// +optional
+	// It cannot change: a rollout would mix providers in one fleet.
 	// +kubebuilder:validation:Enum=s3-lease;kubernetes
 	// +kubebuilder:default=s3-lease
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="membership cannot change"
 	Membership string `json:"membership,omitempty"`
 	// NodeSettings are opensearch.yml keys for every node. Keys the operator
 	// sets itself are refused.
@@ -271,7 +271,9 @@ type OpenSearchServerlessSpec struct {
 	// Pods. Removing a key the operator set resets it.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=256
-	// The node checks the keys; they are sent JSON-encoded.
+	// The node checks the keys; they are sent JSON-encoded. The operator
+	// refuses serverless.membership.* keys, which follow spec.membership;
+	// CEL cannot see into these values, so the check is the controller's.
 	ClusterSettings map[string]apiextensionsv1.JSON `json:"clusterSettings,omitempty"`
 	// +optional
 	Edge *Edge `json:"edge,omitempty"`
@@ -334,9 +336,10 @@ func (p *Pool) Zone(name string) (Zone, bool) {
 
 // ZoneStatus counts one zone's Pods.
 type ZoneStatus struct {
-	Desired int32 `json:"desired"`
-	Ready   int32 `json:"ready"`
-	Updated int32 `json:"updated"`
+	Name    string `json:"name"`
+	Desired int32  `json:"desired"`
+	Ready   int32  `json:"ready"`
+	Updated int32  `json:"updated"`
 }
 
 // PoolStatus counts one pool's Pods.
@@ -345,7 +348,20 @@ type PoolStatus struct {
 	Ready   int32 `json:"ready"`
 	Updated int32 `json:"updated"`
 	// +optional
-	Zones map[string]ZoneStatus `json:"zones,omitempty"`
+	// +listType=map
+	// +listMapKey=name
+	Zones []ZoneStatus `json:"zones,omitempty"`
+}
+
+// PoolStatus returns the status of a role's pool, or nil.
+func (s *OpenSearchServerlessStatus) PoolStatus(role string) *PoolStatus {
+	switch role {
+	case RoleIngest:
+		return s.Ingest
+	case RoleSearch:
+		return s.Search
+	}
+	return nil
 }
 
 // ClusterSettingsStatus records what the operator applied.
@@ -370,9 +386,10 @@ type OpenSearchServerlessStatus struct {
 	// CredentialsUID pins the S3 credentials Secret the Pods were created with.
 	// +optional
 	CredentialsUID string `json:"credentialsUID,omitempty"`
-	// Pools is keyed by role.
 	// +optional
-	Pools map[string]PoolStatus `json:"pools,omitempty"`
+	Ingest *PoolStatus `json:"ingest,omitempty"`
+	// +optional
+	Search *PoolStatus `json:"search,omitempty"`
 	// +optional
 	ClusterSettings *ClusterSettingsStatus `json:"clusterSettings,omitempty"`
 	// +optional

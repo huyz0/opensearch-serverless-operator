@@ -62,7 +62,9 @@ spec:
                   ClusterSettings are persisted with PUT _cluster/settings, each value as
                   JSON (a string, number, boolean or list). Changing them never replaces
                   Pods. Removing a key the operator set resets it.
-                  The node checks the keys; they are sent JSON-encoded.
+                  The node checks the keys; they are sent JSON-encoded. The operator
+                  refuses serverless.membership.* keys, which follow spec.membership;
+                  CEL cannot see into these values, so the check is the controller's.
                 maxProperties: 256
                 type: object
               edge:
@@ -242,12 +244,12 @@ spec:
                         'serverless.node.edge_h2c_addr', 'serverless.node.edge_grpc_addr',
                         'serverless.node.edge_h3_addr', 'serverless.node.s3_access_key',
                         'serverless.node.s3_bucket', 'serverless.node.s3_endpoint',
-                        'serverless.node.s3_region', 'serverless.node.s3_secret_key',
-                        'serverless.store.type', 'serverless.store.path', 'serverless.store.bucket',
-                        'serverless.store.region', 'serverless.store.endpoint', 'serverless.store.path_style_access',
-                        'serverless.membership.provider']) && !k.startsWith('path.')
-                        && !k.startsWith('force.') && !k.startsWith('serverless.membership.kubernetes.')
-                        && !k.startsWith('serverless.membership.k8s.'))
+                        'serverless.node.s3_region', 'serverless.node.s3_secret_key'])
+                        && !k.startsWith('path.') && !k.startsWith('force.'))
+                    - message: 'serverless.* keys outside serverless.node. and index.*
+                        keys are cluster or index settings: use clusterSettings'
+                      rule: self.all(k, (!k.startsWith('serverless.') || k.startsWith('serverless.node.'))
+                        && !k.startsWith('index.'))
                     - message: setting keys are dotted names of letters, digits, '_',
                         '-' and '.'
                       rule: self.all(k, k.matches('^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$'))
@@ -263,10 +265,14 @@ spec:
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                     type: object
+                    x-kubernetes-validations:
+                    - message: pageCache.size is at least 1Mi
+                      rule: '!has(self.size) || quantity(string(self.size)).compareTo(quantity(''1Mi''))
+                        >= 0'
                   resources:
                     description: |-
-                      Resources must request CPU and at least 768Mi of memory. The node's
-                      memory budget is 75% of the memory request.
+                      Resources must request CPU and at least 768Mi of memory; limits alone
+                      are not enough. The node's memory budget is 75% of the memory request.
                     properties:
                       claims:
                         description: |-
@@ -414,10 +420,14 @@ spec:
                 description: |-
                   Membership selects how nodes find each other: s3-lease (the default,
                   leases alone) or kubernetes (EndpointSlices of a headless Service).
+                  It cannot change: a rollout would mix providers in one fleet.
                 enum:
                 - s3-lease
                 - kubernetes
                 type: string
+                x-kubernetes-validations:
+                - message: membership cannot change
+                  rule: self == oldSelf
               nodeSettings:
                 additionalProperties:
                   type: string
@@ -441,12 +451,12 @@ spec:
                     'serverless.node.edge_tls_client_ca', 'serverless.node.edge_h2c_addr',
                     'serverless.node.edge_grpc_addr', 'serverless.node.edge_h3_addr',
                     'serverless.node.s3_access_key', 'serverless.node.s3_bucket',
-                    'serverless.node.s3_endpoint', 'serverless.node.s3_region', 'serverless.node.s3_secret_key',
-                    'serverless.store.type', 'serverless.store.path', 'serverless.store.bucket',
-                    'serverless.store.region', 'serverless.store.endpoint', 'serverless.store.path_style_access',
-                    'serverless.membership.provider']) && !k.startsWith('path.') &&
-                    !k.startsWith('force.') && !k.startsWith('serverless.membership.kubernetes.')
-                    && !k.startsWith('serverless.membership.k8s.'))
+                    'serverless.node.s3_endpoint', 'serverless.node.s3_region', 'serverless.node.s3_secret_key'])
+                    && !k.startsWith('path.') && !k.startsWith('force.'))
+                - message: 'serverless.* keys outside serverless.node. and index.*
+                    keys are cluster or index settings: use clusterSettings'
+                  rule: self.all(k, (!k.startsWith('serverless.') || k.startsWith('serverless.node.'))
+                    && !k.startsWith('index.'))
                 - message: setting keys are dotted names of letters, digits, '_',
                     '-' and '.'
                   rule: self.all(k, k.matches('^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$'))
@@ -459,7 +469,7 @@ spec:
                       pattern: ^.+@sha256:[a-f0-9]{64}$
                       type: string
                     name:
-                      pattern: ^[a-z][a-z0-9_-]{0,40}$
+                      pattern: ^[a-z][a-z0-9_-]{1,40}$
                       type: string
                   required:
                   - image
@@ -512,12 +522,12 @@ spec:
                         'serverless.node.edge_h2c_addr', 'serverless.node.edge_grpc_addr',
                         'serverless.node.edge_h3_addr', 'serverless.node.s3_access_key',
                         'serverless.node.s3_bucket', 'serverless.node.s3_endpoint',
-                        'serverless.node.s3_region', 'serverless.node.s3_secret_key',
-                        'serverless.store.type', 'serverless.store.path', 'serverless.store.bucket',
-                        'serverless.store.region', 'serverless.store.endpoint', 'serverless.store.path_style_access',
-                        'serverless.membership.provider']) && !k.startsWith('path.')
-                        && !k.startsWith('force.') && !k.startsWith('serverless.membership.kubernetes.')
-                        && !k.startsWith('serverless.membership.k8s.'))
+                        'serverless.node.s3_region', 'serverless.node.s3_secret_key'])
+                        && !k.startsWith('path.') && !k.startsWith('force.'))
+                    - message: 'serverless.* keys outside serverless.node. and index.*
+                        keys are cluster or index settings: use clusterSettings'
+                      rule: self.all(k, (!k.startsWith('serverless.') || k.startsWith('serverless.node.'))
+                        && !k.startsWith('index.'))
                     - message: setting keys are dotted names of letters, digits, '_',
                         '-' and '.'
                       rule: self.all(k, k.matches('^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$'))
@@ -533,10 +543,14 @@ spec:
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                     type: object
+                    x-kubernetes-validations:
+                    - message: pageCache.size is at least 1Mi
+                      rule: '!has(self.size) || quantity(string(self.size)).compareTo(quantity(''1Mi''))
+                        >= 0'
                   resources:
                     description: |-
-                      Resources must request CPU and at least 768Mi of memory. The node's
-                      memory budget is 75% of the memory request.
+                      Resources must request CPU and at least 768Mi of memory; limits alone
+                      are not enough. The node's memory budget is 75% of the memory request.
                     properties:
                       claims:
                         description: |-
@@ -724,12 +738,12 @@ spec:
                     'serverless.node.edge_tls_client_ca', 'serverless.node.edge_h2c_addr',
                     'serverless.node.edge_grpc_addr', 'serverless.node.edge_h3_addr',
                     'serverless.node.s3_access_key', 'serverless.node.s3_bucket',
-                    'serverless.node.s3_endpoint', 'serverless.node.s3_region', 'serverless.node.s3_secret_key',
-                    'serverless.store.type', 'serverless.store.path', 'serverless.store.bucket',
-                    'serverless.store.region', 'serverless.store.endpoint', 'serverless.store.path_style_access',
-                    'serverless.membership.provider']) && !k.startsWith('path.') &&
-                    !k.startsWith('force.') && !k.startsWith('serverless.membership.kubernetes.')
-                    && !k.startsWith('serverless.membership.k8s.'))
+                    'serverless.node.s3_endpoint', 'serverless.node.s3_region', 'serverless.node.s3_secret_key'])
+                    && !k.startsWith('path.') && !k.startsWith('force.'))
+                - message: 'serverless.* keys outside serverless.node. and index.*
+                    keys are cluster or index settings: use clusterSettings'
+                  rule: self.all(k, (!k.startsWith('serverless.') || k.startsWith('serverless.node.'))
+                    && !k.startsWith('index.'))
                 - message: setting keys are dotted names of letters, digits, '_',
                     '-' and '.'
                   rule: self.all(k, k.matches('^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$'))
@@ -784,12 +798,6 @@ spec:
                         maxLength: 253
                         pattern: ^https?://[^/?#@\s]+/?$
                         type: string
-                      pathStyleAccess:
-                        description: |-
-                          PathStyleAccess addresses the bucket in the path rather than the host
-                          name (serverless.store.path_style_access), as most S3-compatible
-                          services need.
-                        type: boolean
                       region:
                         pattern: ^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$
                         type: string
@@ -900,52 +908,97 @@ spec:
                 description: CredentialsUID pins the S3 credentials Secret the Pods
                   were created with.
                 type: string
+              ingest:
+                description: PoolStatus counts one pool's Pods.
+                properties:
+                  desired:
+                    format: int32
+                    type: integer
+                  ready:
+                    format: int32
+                    type: integer
+                  updated:
+                    format: int32
+                    type: integer
+                  zones:
+                    items:
+                      description: ZoneStatus counts one zone's Pods.
+                      properties:
+                        desired:
+                          format: int32
+                          type: integer
+                        name:
+                          type: string
+                        ready:
+                          format: int32
+                          type: integer
+                        updated:
+                          format: int32
+                          type: integer
+                      required:
+                      - desired
+                      - name
+                      - ready
+                      - updated
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                required:
+                - desired
+                - ready
+                - updated
+                type: object
               observedGeneration:
                 format: int64
                 type: integer
-              pools:
-                additionalProperties:
-                  description: PoolStatus counts one pool's Pods.
-                  properties:
-                    desired:
-                      format: int32
-                      type: integer
-                    ready:
-                      format: int32
-                      type: integer
-                    updated:
-                      format: int32
-                      type: integer
-                    zones:
-                      additionalProperties:
-                        description: ZoneStatus counts one zone's Pods.
-                        properties:
-                          desired:
-                            format: int32
-                            type: integer
-                          ready:
-                            format: int32
-                            type: integer
-                          updated:
-                            format: int32
-                            type: integer
-                        required:
-                        - desired
-                        - ready
-                        - updated
-                        type: object
-                      type: object
-                  required:
-                  - desired
-                  - ready
-                  - updated
-                  type: object
-                description: Pools is keyed by role.
-                type: object
               revision:
                 description: Revision is the hash of the rendered node configuration
                   and image.
                 type: string
+              search:
+                description: PoolStatus counts one pool's Pods.
+                properties:
+                  desired:
+                    format: int32
+                    type: integer
+                  ready:
+                    format: int32
+                    type: integer
+                  updated:
+                    format: int32
+                    type: integer
+                  zones:
+                    items:
+                      description: ZoneStatus counts one zone's Pods.
+                      properties:
+                        desired:
+                          format: int32
+                          type: integer
+                        name:
+                          type: string
+                        ready:
+                          format: int32
+                          type: integer
+                        updated:
+                          format: int32
+                          type: integer
+                      required:
+                      - desired
+                      - name
+                      - ready
+                      - updated
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                required:
+                - desired
+                - ready
+                - updated
+                type: object
             type: object
         type: object
     served: true

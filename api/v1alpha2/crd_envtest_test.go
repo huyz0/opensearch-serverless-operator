@@ -53,7 +53,7 @@ func validInstance(name string) *v1alpha2.OpenSearchServerless {
 			Image: "registry.example/oss-node" + digest,
 			Store: v1alpha2.Store{S3: v1alpha2.S3Store{
 				Bucket: "bucket", Region: "us-east-1", Endpoint: "http://rustfs.example:9000",
-				PathStyleAccess: true, CredentialsSecretRef: v1alpha2.LocalReference{Name: "s3"},
+				CredentialsSecretRef: v1alpha2.LocalReference{Name: "s3"},
 			}},
 			NodeSettings:    v1alpha2.NodeSettings{"serverless.node.jobs": "4"},
 			ClusterSettings: map[string]apiextensionsv1.JSON{"serverless.search.drain.settle": {Raw: []byte(`"5s"`)}},
@@ -75,7 +75,7 @@ func fullInstance(name string) *v1alpha2.OpenSearchServerless {
 	i.Spec.Membership = v1alpha2.MembershipKubernetes
 	i.Spec.NodeSettings = v1alpha2.NodeSettings{
 		"serverless.node.jobs": "4", "serverless.node.edge_threads": "2", "serverless.node.edge_max_connections": "1000",
-		"serverless.membership.poll_ms": "500", "serverless.store.get_hedge.enabled": "true", "http.max_content_length": "100mb",
+		"http.max_content_length": "100mb",
 	}
 	i.Spec.SecretSettings = v1alpha2.SecretSettings{"serverless.node.security_ldap_bind_password": {SecretRef: v1alpha2.LocalReference{Name: "ldap"}, Key: "password"}}
 	i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{
@@ -90,9 +90,9 @@ func fullInstance(name string) *v1alpha2.OpenSearchServerless {
 		{Name: "saml", ConfigMapRef: &v1alpha2.LocalReference{Name: "saml"}},
 	}
 	i.Spec.Security = &v1alpha2.Security{AdminSecretRef: v1alpha2.LocalReference{Name: "admin"}}
-	i.Spec.Plugins = []v1alpha2.Plugin{{Name: "x", Image: "registry.example/plugin" + digest}}
+	i.Spec.Plugins = []v1alpha2.Plugin{{Name: "my-plugin", Image: "registry.example/plugin" + digest}}
 	i.Spec.Ingest.Zones = []v1alpha2.Zone{{Name: "us-east-1a", Replicas: 2, MinServing: 1}, {Name: "us-east-1b", Replicas: 1}}
-	i.Spec.Ingest.NodeSettings = v1alpha2.NodeSettings{"serverless.node.write_window_ms": "100"}
+	i.Spec.Ingest.NodeSettings = v1alpha2.NodeSettings{"serverless.node.jobs": "8"}
 	i.Spec.Ingest.PageCache = &v1alpha2.PageCache{Size: &size}
 	i.Spec.Ingest.MinReadySeconds = &min
 	i.Spec.Ingest.NodeSelector = map[string]string{"pool": "oss"}
@@ -110,7 +110,7 @@ func TestAPIServerAcceptsEveryField(t *testing.T) {
 	}
 }
 
-func TestAPIServerKeepsBucketAndRegion(t *testing.T) {
+func TestAPIServerKeepsBucketRegionAndMembership(t *testing.T) {
 	c := startAPIServer(t)
 	instance := validInstance("immutable")
 	if err := c.Create(context.Background(), instance); err != nil {
@@ -124,6 +124,12 @@ func TestAPIServerKeepsBucketAndRegion(t *testing.T) {
 	err := c.Update(context.Background(), instance)
 	if err == nil || !strings.Contains(err.Error(), "bucket and region cannot change") {
 		t.Fatalf("bucket change: %v", err)
+	}
+	instance.Spec.Store.S3.Bucket = "bucket"
+	instance.Spec.Membership = v1alpha2.MembershipKubernetes
+	err = c.Update(context.Background(), instance)
+	if err == nil || !strings.Contains(err.Error(), "membership cannot change") {
+		t.Fatalf("membership change: %v", err)
 	}
 }
 
@@ -164,7 +170,7 @@ func TestAPIServerRefusesInvalidInstances(t *testing.T) {
 		}, "cannot be overridden"},
 		"store setting": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.NodeSettings = v1alpha2.NodeSettings{"serverless.store.bucket": "other"}
-		}, "cannot be overridden"},
+		}, "use clusterSettings"},
 		"edge address": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.NodeSettings = v1alpha2.NodeSettings{"serverless.node.edge_h3_addr": "0.0.0.0:443"}
 		}, "cannot be overridden"},
@@ -172,8 +178,18 @@ func TestAPIServerRefusesInvalidInstances(t *testing.T) {
 			i.Spec.Ingest.NodeSettings = v1alpha2.NodeSettings{"serverless.node.s3_bucket": "other"}
 		}, "cannot be overridden"},
 		"operator-owned secret setting": {func(i *v1alpha2.OpenSearchServerless) {
-			i.Spec.SecretSettings = v1alpha2.SecretSettings{"serverless.membership.k8s.token_file": {SecretRef: v1alpha2.LocalReference{Name: "x"}, Key: "k"}}
+			i.Spec.SecretSettings = v1alpha2.SecretSettings{"serverless.node.s3_secret_key": {SecretRef: v1alpha2.LocalReference{Name: "x"}, Key: "k"}}
 		}, "cannot be overridden"},
+		"membership token in a secret setting": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.SecretSettings = v1alpha2.SecretSettings{"serverless.membership.k8s.token_file": {SecretRef: v1alpha2.LocalReference{Name: "x"}, Key: "k"}}
+		}, "use clusterSettings"},
+		"cluster setting in node settings": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.NodeSettings = v1alpha2.NodeSettings{"serverless.store.get_hedge.enabled": "true"}
+		}, "use clusterSettings"},
+		"empty page cache": {func(i *v1alpha2.OpenSearchServerless) {
+			zero := resource.MustParse("0")
+			i.Spec.Ingest.PageCache = &v1alpha2.PageCache{Size: &zero}
+		}, "at least 1Mi"},
 		"setting key with a space": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.NodeSettings = v1alpha2.NodeSettings{"a b": "c"}
 		}, "dotted names"},

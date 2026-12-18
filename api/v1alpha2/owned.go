@@ -1,6 +1,8 @@
 package v1alpha2
 
-// OwnedSettingKeys are the node settings the operator sets itself. The CEL
+// OwnedSettingKeys are the node settings the operator sets itself. Other
+// serverless.* keys outside serverless.node. are cluster settings, which a
+// separate rule keeps out of node settings. The CEL
 // rule on NodeSettings and SecretSettings refuses them, and a test holds the
 // rule and these lists to the same keys.
 var OwnedSettingKeys = []string{
@@ -40,13 +42,6 @@ var OwnedSettingKeys = []string{
 	"serverless.node.s3_endpoint",
 	"serverless.node.s3_region",
 	"serverless.node.s3_secret_key",
-	"serverless.store.type",
-	"serverless.store.path",
-	"serverless.store.bucket",
-	"serverless.store.region",
-	"serverless.store.endpoint",
-	"serverless.store.path_style_access",
-	"serverless.membership.provider",
 }
 
 // OwnedSettingPrefixes are refused the same way: every key under them is the
@@ -54,6 +49,4 @@ var OwnedSettingKeys = []string{
 var OwnedSettingPrefixes = []string{
 	"path.",
 	"force.",
-	"serverless.membership.kubernetes.",
-	"serverless.membership.k8s.",
 }
