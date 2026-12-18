@@ -1,0 +1,102 @@
+# API: OpenSearchServerless
+
+`OpenSearchServerless` (short name `oss`) is a namespaced resource in `serverless.opensearch.org/v1alpha2`. One object runs one instance of the Rust `oss-node`. The CRD is generated from [`api/v1alpha2/types.go`](https://github.com/huyz0/opensearch-serverless-operator/blob/main/api/v1alpha2/types.go) by controller-gen, and its CEL rules refuse most invalid specs at admission.
+
+## spec
+
+At least one of `ingest` and `search` is required; a working instance needs both. The instance name must be a DNS label of at most 42 characters starting with a letter, since Service, ConfigMap and label names are built from it.
+
+| Field | Type | Notes |
+|---|---|---|
+| `image` | string, required | The `oss-node` image pinned by digest: `repo@sha256:<64 hex>`. |
+| `store.s3` | [S3Store](#s3store), required | The bucket and credentials. |
+| `membership` | `s3-lease` (default) or `kubernetes` | Cannot change. See [Kubernetes membership](../guides/membership.md). |
+| `nodeSettings` | map of string to string, up to 256 | `opensearch.yml` keys for every node. Owned keys, `path.*`, `force.*`, `index.*` and `serverless.*` keys outside `serverless.node.` are refused. |
+| `secretSettings` | map of string to [SecretKeyReference](#secretkeyreference), up to 64 | Node settings whose values come from Secrets. Same key rules; a key cannot be in both maps. |
+| `clusterSettings` | map of string to JSON, up to 256 | Persisted with `PUT _cluster/settings`. Strings, numbers, booleans and lists; no objects and no `serverless.membership.*`. Never rolls Pods. |
+| `edge` | [Edge](#edge) | Listeners beyond HTTP on 9200. |
+| `files` | list of [FileMount](#filemount), up to 16 | Secrets and ConfigMaps mounted at `/etc/oss-files/<name>`. |
+| `security` | `{adminSecretRef: {name}}` | Turns on the security plugin. The Secret holds `username`, `password` and `password-hash` (bcrypt). |
+| `plugins` | list of [Plugin](#plugin), up to 32 | Images that carry native plugin libraries. |
+| `pluginPolicy` | object | The node's `{"plugins": [...]}` policy. Changing it rolls Pods. |
+| `ingest` | [Pool](#pool) | The ingest nodes, which own the write logs. |
+| `search` | [Pool](#pool) | The search nodes. |
+
+### S3Store
+
+| Field | Type | Notes |
+|---|---|---|
+| `bucket` | string, required | An existing bucket, `^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`. Cannot change. |
+| `region` | string, required | Signs requests, `^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$`. Cannot change. |
+| `endpoint` | string, required | `http(s)://host[:port]` with no path. |
+| `credentialsSecretRef` | `{name}`, required | Immutable Secret with `access-key-id` and `secret-access-key`. Its UID is pinned. |
+
+### SecretKeyReference
+
+| Field | Type | Notes |
+|---|---|---|
+| `secretRef` | `{name}`, required | A Secret in the instance's namespace. |
+| `key` | string, required | The key in that Secret. |
+
+### Edge
+
+| Field | Type | Notes |
+|---|---|---|
+| `tls` | `{port, secretRef, clientCASecretRef}` | HTTPS (HTTP/1.1 and HTTP/2) from a `kubernetes.io/tls` Secret; `clientCASecretRef` (a Secret with `ca.crt`) requires client certificates. |
+| `h2c` | `{port}` | Clear-text HTTP/2. |
+| `grpc` | `{port}` | The gRPC API; TLS when `tls` is set. |
+| `h3` | `{port}` | HTTP/3 over UDP; needs `tls`. |
+
+Ports are 1024 to 65535; TCP ports must differ from each other and from 9200 and 9300.
+
+### FileMount
+
+| Field | Type | Notes |
+|---|---|---|
+| `name` | string, required | Directory under `/etc/oss-files`; lowercase letters, digits and `-`, up to 42 characters. |
+| `secretRef` / `configMapRef` | `{name}` | Exactly one. |
+
+### Plugin
+
+| Field | Type | Notes |
+|---|---|---|
+| `name` | string, required | Directory under `/etc/oss-plugins`; `^[a-z][a-z0-9_-]{1,40}$`. |
+| `image` | string, required | Pinned by digest. Files under `/plugin/`. |
+
+### Pool
+
+| Field | Type | Notes |
+|---|---|---|
+| `zones` | list of [Zone](#zone), 1 to 16, required | Keyed by `name`. |
+| `resources` | ResourceRequirements, required | Must request CPU and at least 768Mi of memory. The node's memory budget is 75% of the request. |
+| `pageCache.size` | quantity | Disk page-cache tier, on the Pod's `data` volume. Default 1Gi, at least 1Mi. |
+| `nodeSettings` | map | Layered over the instance's `nodeSettings`. |
+| `minReadySeconds` | integer, 0 to 3600 | Default 30. |
+| `nodeSelector` | map | Added to the zone affinity. |
+| `tolerations` | list, up to 32 | Added to the Pods'; 60 s not-ready and unreachable tolerations are added unless yours match. |
+
+### Zone
+
+| Field | Type | Notes |
+|---|---|---|
+| `name` | string, required | The exact `topology.kubernetes.io/zone` value: letters, digits, `-`, `_`, `.`, up to 63 characters. |
+| `replicas` | integer, 0 to 1000, required | Node Pods in the zone. |
+| `minServing` | integer, default 0 | The zone's floor, 0 to `replicas`. Also the zonal PDB's `minAvailable`. |
+
+## status
+
+| Field | Notes |
+|---|---|
+| `observedGeneration` | The generation the status describes. |
+| `revision` | Hash of everything fixed when a Pod starts; Pods with another revision are rolled. |
+| `credentialsUID` | UID of the S3 credentials Secret the revision was computed from. |
+| `ingest`, `search` | `desired`, `ready`, `updated`, and the same per zone. |
+| `clusterSettings` | `generation` and `hash` last applied, and the owned `keys` (up to 512). |
+| `membership` | `kubernetes` once that provider's settings are persisted. |
+| `conditions` | `Ready`, `Progressing`, `Degraded`, `ClusterSettingsApplied`. See [Status and conditions](../guides/status.md). |
+
+## Printed columns
+
+`kubectl get oss` prints `Ready`, `Reason` and `Age`; `-o wide` adds `Revision`.
+
+Back to the [Reference](../reference.md).

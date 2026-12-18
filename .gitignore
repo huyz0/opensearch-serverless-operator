@@ -5,5 +5,11 @@ __pycache__/
 /tools/*.exe
 /tools/*.log
 /tools/*.tar.gz
-/site/
+# Documentation site (built by site/build.sh)
+/site/book/
+/site/node_modules/
+/site/.docusaurus/
+/site/src/reference/design.md
+/site/src/reference/install.md
+/site/src/reference/node-image.md
 /runtime/staged-rust/
