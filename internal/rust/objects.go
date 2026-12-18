@@ -276,6 +276,14 @@ func podEnv(spec *v1alpha2.OpenSearchServerlessSpec) []corev1.EnvVar {
 			secretEnv(envAdminHash, spec.Security.AdminSecretRef.Name, "password-hash"),
 			secretEnv(envAdminPassword, spec.Security.AdminSecretRef.Name, "password"))
 	}
+	if renderedPolicy(spec) != "" {
+		// The node's plugin loader reads these node-local paths from the
+		// environment, not from serverless.node.plugins_dir and
+		// plugins_state_dir; without them its private library copies would
+		// land in the unbounded /tmp instead of the bounded data volume.
+		env = append(env, corev1.EnvVar{Name: "OSS_PLUGINS_DIR", Value: pluginsDir},
+			corev1.EnvVar{Name: "OSS_PLUGINS_STATE_DIR", Value: pluginsState})
+	}
 	return env
 }
 

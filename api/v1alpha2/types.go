@@ -164,7 +164,8 @@ type Security struct {
 }
 
 // Plugin delivers one plugin's files from a digest-pinned OCI image. The
-// image keeps them under /plugin/, which an init container copies, regular
+// image keeps them, world-readable, under /plugin/, which an init container
+// copies as uid 10001, regular
 // files only, to PluginsDir/<name>/ read-only in the node; the image's own
 // code never runs. The node checks each library against the policy's
 // sha256 or signature before loading it.

@@ -36,9 +36,11 @@ func renderedPolicy(spec *v1alpha2.OpenSearchServerlessSpec) string {
 
 // validatePluginPolicy checks what the node would refuse at start and what
 // only the spec can tell: the policy's size, shape and entry count, ids
-// unique, each native library under a listed plugin's directory with a
-// sha256 or a signature, and every listed plugin used. The rest of the
-// schema is the node's to judge.
+// present, unique and short enough, a library only on a native entry, under
+// a listed plugin's directory, trusted by exactly one of a sha256 or a
+// signer with its signature, every listed plugin used, and no ${...}, which
+// the node would expand from the Pod's environment, credentials included.
+// The rest of the schema is the node's to judge.
 func validatePluginPolicy(spec *v1alpha2.OpenSearchServerlessSpec) error {
 	policy := renderedPolicy(spec)
 	if policy == "" {
@@ -50,48 +52,56 @@ func validatePluginPolicy(spec *v1alpha2.OpenSearchServerlessSpec) error {
 	if len(policy) > maxPolicyBytes {
 		return fmt.Errorf("pluginPolicy: %d bytes, more than the node's %d", len(policy), maxPolicyBytes)
 	}
+	if strings.Contains(policy, "${") {
+		return fmt.Errorf("pluginPolicy: ${ would be expanded from the Pod's environment; it is refused")
+	}
 	var doc struct {
-		Plugins []map[string]json.RawMessage `json:"plugins"`
+		Plugins *[]map[string]json.RawMessage `json:"plugins"`
 	}
 	decoder := json.NewDecoder(strings.NewReader(policy))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&doc); err != nil {
-		return fmt.Errorf("pluginPolicy: must be {\"plugins\": [...]}: %v", err)
+	if err := decoder.Decode(&doc); err != nil || doc.Plugins == nil {
+		return fmt.Errorf("pluginPolicy: must be {\"plugins\": [...]}")
 	}
-	if len(doc.Plugins) > maxPolicyPlugins {
-		return fmt.Errorf("pluginPolicy: %d plugins, more than the node's %d", len(doc.Plugins), maxPolicyPlugins)
+	entries := *doc.Plugins
+	if len(entries) > maxPolicyPlugins {
+		return fmt.Errorf("pluginPolicy: %d plugins, more than the node's %d", len(entries), maxPolicyPlugins)
 	}
 	listed := map[string]bool{}
 	for _, p := range spec.Plugins {
 		listed[p.Name] = false
 	}
 	ids := map[string]bool{}
-	for n, entry := range doc.Plugins {
-		var id string
-		if err := json.Unmarshal(entry["id"], &id); err != nil || id == "" {
-			return fmt.Errorf("pluginPolicy.plugins[%d]: needs a string id", n)
+	for n, entry := range entries {
+		for key, raw := range entry {
+			if string(raw) == "null" {
+				return fmt.Errorf("pluginPolicy.plugins[%d].%s: null", n, key)
+			}
+		}
+		id := stringKey(entry, "id")
+		if id == "" || len(id) > maxPolicyID {
+			return fmt.Errorf("pluginPolicy.plugins[%d]: needs a string id of at most %d bytes", n, maxPolicyID)
 		}
 		if ids[id] {
 			return fmt.Errorf("pluginPolicy: plugin id %q appears twice", id)
 		}
 		ids[id] = true
-		raw, ok := entry["library"]
-		if !ok {
+		if _, ok := entry["library"]; !ok {
 			continue
 		}
-		var library string
-		if err := json.Unmarshal(raw, &library); err != nil {
-			return fmt.Errorf("pluginPolicy %s: library must be a string", id)
+		library := stringKey(entry, "library")
+		if stringKey(entry, "tier") != "native" {
+			return fmt.Errorf("pluginPolicy %s: only a native plugin is a library", id)
 		}
 		name, ok := pluginOf(library)
-		if _, isListed := listed[name]; !ok || !isListed {
+		if _, isListed := listed[name]; !ok || !isListed || len(library) > maxLibraryPath {
 			return fmt.Errorf("pluginPolicy %s: library %q must lie under %s/<name>/ of a spec.plugins entry", id, library, v1alpha2.PluginsDir)
 		}
 		listed[name] = true
-		if _, hash := entry["sha256"]; !hash {
-			if _, signed := entry["signer"]; !signed {
-				return fmt.Errorf("pluginPolicy %s: a library needs a sha256 or a signature", id)
-			}
+		hashed := hexKey(entry, "sha256", 64)
+		signed := hexKey(entry, "signer", 64) && hexKey(entry, "signature", 128)
+		if hashed == signed {
+			return fmt.Errorf("pluginPolicy %s: a library is trusted by exactly one of a sha256 (64 hex digits) or a signer (64) with its signature (128)", id)
 		}
 	}
 	for _, p := range spec.Plugins {
@@ -100,6 +110,35 @@ func validatePluginPolicy(spec *v1alpha2.OpenSearchServerlessSpec) error {
 		}
 	}
 	return nil
+}
+
+// The node's id and library path bounds.
+const (
+	maxPolicyID    = 41
+	maxLibraryPath = 1024
+)
+
+// stringKey is entry[key] as a string, or "".
+func stringKey(entry map[string]json.RawMessage, key string) string {
+	var v string
+	if err := json.Unmarshal(entry[key], &v); err != nil {
+		return ""
+	}
+	return v
+}
+
+// hexKey is whether entry[key] is digits lowercase hex digits.
+func hexKey(entry map[string]json.RawMessage, key string, digits int) bool {
+	v := stringKey(entry, key)
+	if len(v) != digits {
+		return false
+	}
+	for _, c := range v {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // pluginOf is the plugin directory a clean absolute library path lies in.

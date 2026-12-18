@@ -245,7 +245,8 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   node image puts the static `oss-rust-drain` in a shared volume, and one
   init container per plugin runs it inside the plugin image (`copy /plugin
   /out`), so the image needs no tool and none of its code runs; regular files
-  only, symlinks refused, 512 MiB per plugin. The node mounts each at
+  only, world-readable, symlinks refused, 512 MiB per plugin, each file
+  renamed into place so a restarted init container's copy succeeds. The node mounts each at
   `/etc/oss-plugins/<name>/` read-only and checks each library's sha256 or
   signature itself before loading. The operator checks only what the node
   would refuse at start or what only the spec can tell: 256 KiB, the
@@ -258,9 +259,12 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   (bypasses kubelet pulls and pull secrets, adds a second trust root) and
   `files` mounts (1 MiB, too small for a library). Checked on k3s with RustFS
   (provisional): the echo test library loaded as a ready native plugin. The
-  node reads its private-copy directory from `OSS_PLUGINS_DIR` directly, not
-  from `serverless.node.plugins_dir`, and logs that the setting was read by
-  nothing, so the copies land in `/tmp`; that is a node follow-up.
+  node's loader reads its private-copy and crash-marker directories from
+  `OSS_PLUGINS_DIR` and `OSS_PLUGINS_STATE_DIR` directly, not from
+  `serverless.node.plugins_dir`, so the operator sets those node-local
+  variables to directories on the bounded data volume; the node should read
+  the settings (follow-up). The policy may not hold `${`: the node expands it
+  from the Pod's environment, which holds credentials.
 - **Membership.** With `kubernetes`, the operator creates a headless Service
   that publishes not-ready addresses and has a port named `transport`. It also
   creates a ServiceAccount with a Role to get, list and watch EndpointSlices

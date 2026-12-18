@@ -17,6 +17,10 @@ func native(id, library string) string {
 	return `{"id":"` + id + `","tier":"native","library":"` + library + `","sha256":"` + strings.Repeat("a", 64) + `"}`
 }
 
+func signedLib(extra string) string {
+	return `{"plugins":[{"id":"p","tier":"native","library":"/etc/oss-plugins/p/l.so","signer":"` + strings.Repeat("d", 64) + `"` + extra + `}]}`
+}
+
 func TestValidatePluginPolicy(t *testing.T) {
 	big := `{"plugins":[{"id":"` + strings.Repeat("w", maxPolicyBytes) + `"}]}`
 	many := `{"plugins":[` + strings.TrimSuffix(strings.Repeat(`{"id":"w","tier":"wasm"},`, maxPolicyPlugins+1), ",") + `]}`
@@ -34,8 +38,18 @@ func TestValidatePluginPolicy(t *testing.T) {
 		"library of an unlisted name": {[]string{"p"}, `{"plugins":[` + native("p", "/etc/oss-plugins/q/libp.so") + `]}`, "must lie under"},
 		"library escaping by ..":      {[]string{"p"}, `{"plugins":[` + native("p", "/etc/oss-plugins/p/../q/l.so") + `]}`, "must lie under"},
 		"library is the directory":    {[]string{"p"}, `{"plugins":[` + native("p", "/etc/oss-plugins/p") + `]}`, "must lie under"},
-		"library without trust":       {[]string{"p"}, `{"plugins":[{"id":"p","tier":"native","library":"/etc/oss-plugins/p/l.so"}]}`, "sha256 or a signature"},
-		"signed library":              {[]string{"p"}, `{"plugins":[{"id":"p","tier":"native","library":"/etc/oss-plugins/p/l.so","signer":"k","signature":"s"}]}`, ""},
+		"library without trust":       {[]string{"p"}, `{"plugins":[{"id":"p","tier":"native","library":"/etc/oss-plugins/p/l.so"}]}`, "exactly one of"},
+		"signed library":              {[]string{"p"}, signedLib(`,"signature":"` + strings.Repeat("e", 128) + `"`), ""},
+		"signer without signature":    {[]string{"p"}, signedLib(""), "exactly one of"},
+		"short signature":             {[]string{"p"}, signedLib(`,"signature":"ee"`), "exactly one of"},
+		"sha256 and signer":           {[]string{"p"}, signedLib(`,"signature":"` + strings.Repeat("e", 128) + `","sha256":"` + strings.Repeat("a", 64) + `"`), "exactly one of"},
+		"uppercase sha256":            {[]string{"p"}, `{"plugins":[{"id":"p","tier":"native","library":"/etc/oss-plugins/p/l.so","sha256":"` + strings.Repeat("A", 64) + `"}]}`, "exactly one of"},
+		"library on a wasm entry":     {[]string{"p"}, `{"plugins":[{"id":"p","tier":"wasm","library":"/etc/oss-plugins/p/l.so","sha256":"` + strings.Repeat("a", 64) + `"}]}`, "only a native plugin"},
+		"id too long":                 {nil, `{"plugins":[{"id":"` + strings.Repeat("i", 42) + `","tier":"wasm"}]}`, "at most 41"},
+		"null value":                  {nil, `{"plugins":[{"id":"w","tier":"wasm","sha256":null}]}`, "null"},
+		"null plugins":                {nil, `{"plugins":null}`, "must be"},
+		"empty object":                {nil, `{}`, "must be"},
+		"placeholder":                 {nil, `{"plugins":[{"id":"g","tier":"grpc","endpoint":"https://x/${S3_SECRET_ACCESS_KEY}"}]}`, "expanded"},
 		"duplicate id":                {nil, `{"plugins":[{"id":"w","tier":"wasm"},{"id":"w","tier":"wasm"}]}`, "appears twice"},
 		"missing id":                  {nil, `{"plugins":[{"tier":"wasm"}]}`, "needs a string id"},
 		"other top-level key":         {nil, `{"plugins":[],"extra":1}`, "must be"},
@@ -73,6 +87,13 @@ func TestPluginsAreDeliveredByInitContainers(t *testing.T) {
 		t.Fatalf("policy %q", nodeSettings(i, v1alpha2.RoleIngest)["serverless.node.plugins"])
 	}
 	pod := NodePod(i, v1alpha2.RoleIngest, "zone-a", "rev1234567890abcd")
+	env := map[string]string{}
+	for _, e := range pod.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	if env["OSS_PLUGINS_DIR"] != pluginsDir || env["OSS_PLUGINS_STATE_DIR"] != pluginsState || !strings.HasPrefix(pluginsDir, dataDir+"/") {
+		t.Fatalf("private copies not on the bounded data volume: %v", env)
+	}
 	inits := pod.Spec.InitContainers
 	if len(inits) != 2 || inits[0].Image != i.Spec.Image || inits[1].Image != "r/p"+pluginDigest {
 		t.Fatalf("init containers %+v", inits)

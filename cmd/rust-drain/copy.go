@@ -17,7 +17,10 @@ const maxCopyBytes = 512 << 20
 // directory/<its name>, a directory's tree lands under directory. Only
 // regular files and directories are copied; a symlink, device or other file
 // fails the copy, so nothing outside source can be reached through it.
-// Files keep their execute bit and lose every write bit.
+// Files keep their execute bit and lose every write bit. Each file is
+// written under a temporary name and renamed over its target, so a copy run
+// again into the same directory, as a restarted init container does,
+// replaces what an earlier run left.
 func copyTree(source, directory string) error {
 	info, err := os.Lstat(source)
 	if err != nil {
@@ -67,7 +70,9 @@ func copyFile(source, target string, info fs.FileInfo, budget *int64) error {
 	if info.Mode()&0o111 != 0 {
 		mode = 0o555
 	}
-	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	partial := target + ".partial"
+	_ = os.Remove(partial) // left by an earlier, interrupted run
+	out, err := os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return err
 	}
@@ -79,5 +84,9 @@ func copyFile(source, target string, info fs.FileInfo, budget *int64) error {
 	if err == nil && *budget < 0 {
 		err = errors.New("plugin files exceed the copy bound")
 	}
-	return err
+	if err != nil {
+		_ = os.Remove(partial)
+		return err
+	}
+	return os.Rename(partial, target)
 }

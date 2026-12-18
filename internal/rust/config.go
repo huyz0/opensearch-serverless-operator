@@ -257,9 +257,8 @@ func nodeSettings(instance *v1alpha2.OpenSearchServerless, role string) map[stri
 		owned["serverless.node.security_admin_hash"] = "${" + envAdminHash + "}"
 	}
 	if policy := renderedPolicy(spec); policy != "" {
+		// Its directories reach the node as environment (podEnv).
 		owned["serverless.node.plugins"] = policy
-		owned["serverless.node.plugins_dir"] = pluginsDir
-		owned["serverless.node.plugins_state_dir"] = pluginsState
 	}
 	for k, v := range owned {
 		settings[k] = v
