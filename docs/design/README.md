@@ -1,5 +1,7 @@
 # OpenSearch Serverless Operator architecture
 
+> **Direction change (2026-12-18):** the operator is moving to the Rust `oss-node` only. See [Rust-only operator](rust-only.md). The design below describes the Java-era operator.
+
 The operator runs the Java OpenSearch serverless shell as independently sized **indexing** and **search** fleets across availability zones. It controls Pod placement, traffic admission, and planned replacement. The Java shell controls peer membership, reader placement, writer ownership and recovery through a shared object store. Physical nodes remain under the Kubernetes platform's control.
 
 This is the proposed operator design. It targets the published Java `feature/serverlessshell` revision `e71d42331a3ec82ec01109a5bb42d6a9a9162a5c`. The reference operator, CloudNativePG, Crunchy Postgres Operator, and autoscaler studies are linked from the research index. The pinned branch supplies a tested Java shell and process harness. Packaging a deployable image and qualifying the Kubernetes and cloud paths are implementation milestones. [Java revision](https://github.com/huyz0/OpenSearch/commit/e71d42331a3ec82ec01109a5bb42d6a9a9162a5c) · [Research and source snapshots](../research/README.md)
