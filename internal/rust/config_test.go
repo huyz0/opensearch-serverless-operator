@@ -118,9 +118,9 @@ func TestValidate(t *testing.T) {
 		"cluster setting given as an object": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"cluster.routing": {Raw: []byte(` {"allocation":{"enable":"none"}}`)}}
 		}, "is an object"},
-		"security before probes carry credentials": {func(i *v1alpha2.OpenSearchServerless) {
+		"security": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.Security = &v1alpha2.Security{AdminSecretRef: v1alpha2.LocalReference{Name: "admin"}}
-		}, "security: not supported"},
+		}, ""},
 		"name with a dot":         {func(i *v1alpha2.OpenSearchServerless) { i.Name = "prod.search" }, "metadata.name"},
 		"name with a digit first": {func(i *v1alpha2.OpenSearchServerless) { i.Name = "1st" }, "metadata.name"},
 		"name too long":           {func(i *v1alpha2.OpenSearchServerless) { i.Name = strings.Repeat("a", 43) }, "metadata.name"},
@@ -238,5 +238,31 @@ func TestRevisionChangesWithNodeConfigOnly(t *testing.T) {
 	c.Spec.NodeSettings["serverless.node.edge_threads"] = "5"
 	if Revision(c, "c1") == base || Revision(a, "c2") == base {
 		t.Errorf("node settings or credentials did not change the revision")
+	}
+}
+
+func TestSecurityProbesThroughTheHelperWithTheAdminCredentials(t *testing.T) {
+	i := testInstance()
+	plain := NodePod(i, v1alpha2.RoleIngest, "zone-a", "rev1234567890abcd").Spec.Containers[0]
+	if plain.ReadinessProbe.HTTPGet == nil || plain.ReadinessProbe.Exec != nil {
+		t.Fatalf("without security the probe is not HTTP: %+v", plain.ReadinessProbe)
+	}
+	i.Spec.Security = &v1alpha2.Security{AdminSecretRef: v1alpha2.LocalReference{Name: "admin"}}
+	c := NodePod(i, v1alpha2.RoleIngest, "zone-a", "rev1234567890abcd").Spec.Containers[0]
+	if c.ReadinessProbe.HTTPGet != nil || c.ReadinessProbe.Exec == nil || strings.Join(c.ReadinessProbe.Exec.Command, " ") != drainBinary+" ready" {
+		t.Fatalf("probe %+v", c.ReadinessProbe)
+	}
+	keys := map[string]string{}
+	for _, e := range c.Env {
+		if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil && e.ValueFrom.SecretKeyRef.Name == "admin" {
+			keys[e.Name] = e.ValueFrom.SecretKeyRef.Key
+		}
+	}
+	if keys["SECURITY_ADMIN_USER"] != "username" || keys["SECURITY_ADMIN_PASSWORD"] != "password" || keys["SECURITY_ADMIN_HASH"] != "password-hash" {
+		t.Fatalf("admin env %v", keys)
+	}
+	settings := fileSettings(t, NodeConfig(i, v1alpha2.RoleIngest))
+	if settings["serverless.node.security"] != "true" || settings["serverless.node.security_admin_hash"] != "${SECURITY_ADMIN_HASH}" {
+		t.Fatalf("security keys %v", settings)
 	}
 }

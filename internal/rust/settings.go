@@ -28,8 +28,9 @@ const ConditionClusterSettings = "ClusterSettingsApplied"
 const settingsRetry = 30 * time.Second
 
 // SettingsClient sends PUT _cluster/settings to a node.
+// admin is nil when the node runs without security.
 type SettingsClient interface {
-	PutClusterSettings(ctx context.Context, baseURL string, body []byte) error
+	PutClusterSettings(ctx context.Context, baseURL string, admin *adminCredentials, body []byte) error
 }
 
 // HTTPSettings is the SettingsClient used in a cluster. It talks to the
@@ -49,7 +50,7 @@ func defaultSettingsClient() *http.Client {
 var settingsHTTP = defaultSettingsClient()
 
 // PutClusterSettings sends the body and refuses any answer but 200.
-func (h HTTPSettings) PutClusterSettings(ctx context.Context, baseURL string, body []byte) error {
+func (h HTTPSettings) PutClusterSettings(ctx context.Context, baseURL string, admin *adminCredentials, body []byte) error {
 	client := h.Client
 	if client == nil {
 		client = settingsHTTP
@@ -59,6 +60,9 @@ func (h HTTPSettings) PutClusterSettings(ctx context.Context, baseURL string, bo
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if admin != nil {
+		req.SetBasicAuth(admin.user, admin.password)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -115,7 +119,7 @@ func settingsHash(spec *v1alpha2.OpenSearchServerlessSpec) string {
 // ready. Before the PUT it records every key it is about to set as owned, so
 // a key is never on the cluster without the operator knowing to reset it. It
 // never blocks Pods: a failure is a condition and a retry.
-func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha2.OpenSearchServerless, pods []*corev1.Pod) (time.Duration, error) {
+func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha2.OpenSearchServerless, pods []*corev1.Pod, admin *adminCredentials) (time.Duration, error) {
 	applied := instance.Status.ClusterSettings
 	if applied == nil {
 		applied = &v1alpha2.ClusterSettingsStatus{}
@@ -172,7 +176,7 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 		}
 		resetOnly := &v1alpha2.OpenSearchServerlessSpec{}
 		resetBody, _ := clusterSettingsBody(resetOnly, droppedKeys(applied.Keys, instance.Spec.ClusterSettings))
-		if err := r.Settings.PutClusterSettings(ctx, url, resetBody); err != nil {
+		if err := r.Settings.PutClusterSettings(ctx, url, admin, resetBody); err != nil {
 			r.settingsFailed(instance, err)
 			return settingsRetry, nil
 		}
@@ -189,7 +193,7 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 			return 0, err
 		}
 	}
-	if err := r.Settings.PutClusterSettings(ctx, url, body); err != nil {
+	if err := r.Settings.PutClusterSettings(ctx, url, admin, body); err != nil {
 		r.settingsFailed(instance, err)
 		return settingsRetry, nil
 	}

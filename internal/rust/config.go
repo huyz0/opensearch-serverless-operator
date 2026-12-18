@@ -42,6 +42,9 @@ const (
 	envSecretKey = "S3_SECRET_ACCESS_KEY"
 	envAdminUser = "SECURITY_ADMIN_USER"
 	envAdminHash = "SECURITY_ADMIN_HASH"
+	// envAdminPassword is read by the readiness and drain helper, which
+	// calls the node's guarded lifecycle routes; the node never reads it.
+	envAdminPassword = "SECURITY_ADMIN_PASSWORD"
 )
 
 var defaultPageCache = resource.MustParse("1Gi")
@@ -80,11 +83,6 @@ func Validate(instance *v1alpha2.OpenSearchServerless) error {
 	}
 	if len(spec.Plugins) > 0 {
 		return fmt.Errorf("plugins: not supported by this operator version yet")
-	}
-	if spec.Security != nil {
-		// The node guards its readiness and drain routes too, so the probe
-		// and preStop need credentials first.
-		return fmt.Errorf("security: not supported by this operator version yet")
 	}
 	for _, key := range sortedKeys(spec.ClusterSettings) {
 		if strings.HasPrefix(key, "serverless.membership.") {

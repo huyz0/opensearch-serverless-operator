@@ -3,6 +3,7 @@ package rust
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -94,13 +95,17 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		r.setReady(instance, metav1.ConditionFalse, "InvalidSpec", err.Error())
 		return ctrl.Result{}, nil
 	}
-	credentials, err := r.credentialsUID(ctx, instance)
+	credentials, admin, err := r.pinnedSecrets(ctx, instance)
 	if err != nil {
 		r.setReady(instance, metav1.ConditionFalse, "CredentialsUnavailable", err.Error())
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	instance.Status.CredentialsUID = credentials
-	revision := Revision(instance, credentials)
+	pins := credentials
+	if admin != nil {
+		pins += "," + admin.uid
+	}
+	revision := Revision(instance, pins)
 	instance.Status.Revision = revision
 
 	for _, role := range instance.Spec.Roles() {
@@ -138,7 +143,7 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 	// Pod, so a slow node never delays a create or delete.
 	var settingsAfter time.Duration
 	if action.Kind != ActionCreate && action.Kind != ActionDelete {
-		after, err := r.applyClusterSettings(ctx, instance, pods)
+		after, err := r.applyClusterSettings(ctx, instance, pods, admin)
 		if err != nil {
 			if apierrors.IsConflict(err) {
 				return ctrl.Result{Requeue: true}, nil
@@ -173,21 +178,42 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 	return ctrl.Result{RequeueAfter: steadyRequeue}, nil
 }
 
-// credentialsUID checks the S3 credentials Secret and returns its UID. The
-// UID is part of the revision, so a replaced Secret rolls the Pods.
-func (r *Reconciler) credentialsUID(ctx context.Context, instance *v1alpha2.OpenSearchServerless) (string, error) {
+// adminCredentials are the security admin's, read from its pinned Secret.
+type adminCredentials struct{ uid, user, password string }
+
+// pinnedSecrets checks the Secrets the Pods read at start, the S3 credentials
+// and, with security on, the admin's, and returns their UIDs. Both must be
+// immutable: the UIDs are part of the revision, so a replaced Secret rolls
+// the Pods, and an edited one could not.
+func (r *Reconciler) pinnedSecrets(ctx context.Context, instance *v1alpha2.OpenSearchServerless) (string, *adminCredentials, error) {
+	s3, err := r.immutableSecret(ctx, instance.Namespace, "credentials", instance.Spec.Store.S3.CredentialsSecretRef.Name, "access-key-id", "secret-access-key")
+	if err != nil {
+		return "", nil, err
+	}
+	if instance.Spec.Security == nil {
+		return string(s3.UID), nil, nil
+	}
+	admin, err := r.immutableSecret(ctx, instance.Namespace, "admin", instance.Spec.Security.AdminSecretRef.Name, "username", "password", "password-hash")
+	if err != nil {
+		return "", nil, err
+	}
+	return string(s3.UID), &adminCredentials{uid: string(admin.UID), user: string(admin.Data["username"]), password: string(admin.Data["password"])}, nil
+}
+
+func (r *Reconciler) immutableSecret(ctx context.Context, namespace, what, name string, keys ...string) (*corev1.Secret, error) {
 	var secret corev1.Secret
-	name := instance.Spec.Store.S3.CredentialsSecretRef.Name
-	if err := r.Direct.Get(ctx, types.NamespacedName{Namespace: instance.Namespace, Name: name}, &secret); err != nil {
-		return "", fmt.Errorf("read credentials Secret %s: %w", name, err)
+	if err := r.Direct.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &secret); err != nil {
+		return nil, fmt.Errorf("read %s Secret %s: %w", what, name, err)
 	}
 	if secret.Immutable == nil || !*secret.Immutable {
-		return "", fmt.Errorf("credentials Secret %s must be immutable", name)
+		return nil, fmt.Errorf("%s Secret %s must be immutable", what, name)
 	}
-	if len(secret.Data["access-key-id"]) == 0 || len(secret.Data["secret-access-key"]) == 0 {
-		return "", fmt.Errorf("credentials Secret %s needs access-key-id and secret-access-key", name)
+	for _, key := range keys {
+		if len(secret.Data[key]) == 0 {
+			return nil, fmt.Errorf("%s Secret %s needs %s", what, name, strings.Join(keys, ", "))
+		}
 	}
-	return string(secret.UID), nil
+	return &secret, nil
 }
 
 func (r *Reconciler) pods(ctx context.Context, instance *v1alpha2.OpenSearchServerless) ([]*corev1.Pod, error) {

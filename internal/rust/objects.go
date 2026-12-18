@@ -220,19 +220,16 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 			AutomountServiceAccountToken:  &mountToken,
 			Volumes:                       volumes,
 			Containers: []corev1.Container{{
-				Name:         "oss-node",
-				Image:        spec.Image,
-				Command:      []string{nodeBinary},
-				Args:         podArgs(zone),
-				Env:          env,
-				Ports:        ports,
-				Resources:    pool.Resources,
-				VolumeMounts: mounts,
-				ReadinessProbe: &corev1.Probe{
-					ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/_serverless/ready", Port: intstr.FromInt32(httpPort)}},
-					PeriodSeconds: 5, TimeoutSeconds: 3, FailureThreshold: 2,
-				},
-				Lifecycle: &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{drainBinary}}}},
+				Name:           "oss-node",
+				Image:          spec.Image,
+				Command:        []string{nodeBinary},
+				Args:           podArgs(zone),
+				Env:            env,
+				Ports:          ports,
+				Resources:      pool.Resources,
+				VolumeMounts:   mounts,
+				ReadinessProbe: readinessProbe(spec),
+				Lifecycle:      &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{drainBinary}}}},
 				SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &escalate, ReadOnlyRootFilesystem: &readOnly,
 					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
 			}},
@@ -257,7 +254,8 @@ func podEnv(spec *v1alpha2.OpenSearchServerlessSpec) []corev1.EnvVar {
 	}
 	if spec.Security != nil {
 		env = append(env, secretEnv(envAdminUser, spec.Security.AdminSecretRef.Name, "username"),
-			secretEnv(envAdminHash, spec.Security.AdminSecretRef.Name, "password-hash"))
+			secretEnv(envAdminHash, spec.Security.AdminSecretRef.Name, "password-hash"),
+			secretEnv(envAdminPassword, spec.Security.AdminSecretRef.Name, "password"))
 	}
 	return env
 }
@@ -298,4 +296,18 @@ func podArgs(zone string) []string {
 		args[i] = "-E" + key + "=" + values[i]
 	}
 	return args
+}
+
+// readinessProbe asks the node whether it serves. With security on, the node
+// guards /_serverless/ready too, so the lifecycle helper calls it with the
+// admin credentials from the Pod's environment instead of an HTTP probe,
+// which could only carry them in the Pod spec.
+func readinessProbe(spec *v1alpha2.OpenSearchServerlessSpec) *corev1.Probe {
+	probe := &corev1.Probe{PeriodSeconds: 5, TimeoutSeconds: 3, FailureThreshold: 2}
+	if spec.Security != nil {
+		probe.Exec = &corev1.ExecAction{Command: []string{drainBinary, "ready"}}
+	} else {
+		probe.HTTPGet = &corev1.HTTPGetAction{Path: "/_serverless/ready", Port: intstr.FromInt32(httpPort)}
+	}
+	return probe
 }

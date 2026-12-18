@@ -38,13 +38,13 @@ func TestHTTPSettingsSendsAPutAndReportsRefusals(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	if err := (HTTPSettings{}).PutClusterSettings(context.Background(), server.URL, []byte(`{"persistent":{}}`)); err != nil {
+	if err := (HTTPSettings{}).PutClusterSettings(context.Background(), server.URL, nil, []byte(`{"persistent":{}}`)); err != nil {
 		t.Fatal(err)
 	}
 	if got != `PUT /_cluster/settings application/json {"persistent":{}}` {
 		t.Fatalf("sent %q", got)
 	}
-	err := (HTTPSettings{}).PutClusterSettings(context.Background(), server.URL, []byte(`{"persistent":{"bad":1}}`))
+	err := (HTTPSettings{}).PutClusterSettings(context.Background(), server.URL, nil, []byte(`{"persistent":{"bad":1}}`))
 	if err == nil || !strings.Contains(err.Error(), "400") || !strings.Contains(err.Error(), "unknown setting [bad]") {
 		t.Fatalf("refusal: %v", err)
 	}
@@ -60,11 +60,26 @@ func TestHTTPSettingsNeitherFollowsRedirectsNorUsesAProxy(t *testing.T) {
 		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
 	}))
 	defer server.Close()
-	err := (HTTPSettings{}).PutClusterSettings(context.Background(), server.URL, []byte(`{}`))
+	err := (HTTPSettings{}).PutClusterSettings(context.Background(), server.URL, nil, []byte(`{}`))
 	if err == nil || !strings.Contains(err.Error(), "307") || followed {
 		t.Fatalf("redirect followed=%v err=%v", followed, err)
 	}
 	if settingsHTTP.Transport.(*http.Transport).Proxy != nil {
 		t.Fatal("the settings client reads the proxy environment")
+	}
+}
+
+func TestHTTPSettingsSendsTheAdminCredentials(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, password, ok := r.BasicAuth(); !ok || user != "admin" || password != "pw" {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer server.Close()
+	if err := (HTTPSettings{}).PutClusterSettings(context.Background(), server.URL, &adminCredentials{user: "admin", password: "pw"}, []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := (HTTPSettings{}).PutClusterSettings(context.Background(), server.URL, nil, []byte(`{}`)); err == nil {
+		t.Fatal("no credentials accepted by a guarded node")
 	}
 }
