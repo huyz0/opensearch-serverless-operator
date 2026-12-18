@@ -230,7 +230,10 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 				Resources:      pool.Resources,
 				VolumeMounts:   mounts,
 				ReadinessProbe: readinessProbe(spec),
-				Lifecycle:      &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{lifecycle.Binary}}}},
+				// The node reports a refused configuration on stderr and exits;
+				// the log tail becomes the termination message the status shows.
+				TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+				Lifecycle:                &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{lifecycle.Binary}}}},
 				SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &escalate, ReadOnlyRootFilesystem: &readOnly,
 					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
 			}},

@@ -1,6 +1,7 @@
 package rust
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -145,4 +146,35 @@ func TestPlanScalesDownNewestFirstAndKeepsTheFloor(t *testing.T) {
 func TestPlanRemovesPodsOfAZoneNoLongerInTheSpec(t *testing.T) {
 	i := planInstance(map[string]map[string]v1alpha2.Zone{"search": {"a": {Replicas: 1}}})
 	expect(t, plan(i, pod("s1", "search", "a", "new", 1, 2), pod("s9", "search", "gone", "new", 1, 2)), ActionDelete, "ScaleDown", "s9")
+}
+
+func crashed(p *corev1.Pod, restarts int32, exit int32, message string) *corev1.Pod {
+	p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "oss-node", RestartCount: restarts,
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: exit, Message: message}}}}
+	return p
+}
+
+// A Pod at the revision that keeps exiting names itself and the node's last
+// line; old-revision, ready and cleanly exited Pods do not.
+func TestCrashingReportsTheNodesLastLine(t *testing.T) {
+	i := planInstance(map[string]map[string]v1alpha2.Zone{"ingest": {"a": {Replicas: 1}}})
+	long := strings.Repeat("x", 400)
+	cases := []struct {
+		pod  *corev1.Pod
+		want string
+	}{
+		{crashed(pod("a", v1alpha2.RoleIngest, "a", "new", 0, -1), 3, 1, "booting\nconfiguration: edge: Memory(Exhausted)\n"),
+			"Pod a restarted 3 times, last exit 1: configuration: edge: Memory(Exhausted)"},
+		{crashed(pod("a", v1alpha2.RoleIngest, "a", "new", 0, -1), 1, 1, long), "Pod a restarted 1 times, last exit 1: " + long[:crashMessageBytes] + "..."},
+		{crashed(pod("a", v1alpha2.RoleIngest, "a", "old", 0, -1), 3, 1, "boom"), ""},
+		{crashed(pod("a", v1alpha2.RoleIngest, "a", "new", 0, 1), 3, 1, "boom"), ""},
+		{crashed(pod("a", v1alpha2.RoleIngest, "a", "new", 0, -1), 3, 0, "boom"), ""},
+		{crashed(pod("a", v1alpha2.RoleIngest, "a", "new", 0, -1), 0, 1, "boom"), ""},
+		{pod("a", v1alpha2.RoleIngest, "a", "new", 0, -1), ""},
+	}
+	for n, c := range cases {
+		if got := crashing(Groups(i, []*corev1.Pod{c.pod}), "new"); got != c.want {
+			t.Errorf("case %d: got %q, want %q", n, got, c.want)
+		}
+	}
 }
