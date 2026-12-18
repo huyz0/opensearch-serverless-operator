@@ -4,6 +4,7 @@ package rust
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -331,6 +332,13 @@ func TestReconcilePersistsClusterSettingsOncePerGeneration(t *testing.T) {
 		t.Fatalf("condition after a failure %+v", c)
 	}
 	k.settings.fail = nil
+	// Passes within 30 s of the failure send nothing, however many there are.
+	k.reconcile()
+	k.reconcile()
+	if len(k.settings.bodies) != 1 {
+		t.Fatalf("%d PUTs within 30 s of a failure", len(k.settings.bodies))
+	}
+	k.now = k.now.Add(31 * time.Second)
 	k.reconcile()
 	k.reconcile()
 	if len(k.settings.bodies) != 2 {
@@ -444,5 +452,48 @@ func TestReconcileOwnsAKeyBeforeSendingIt(t *testing.T) {
 	}
 	if keys := k.instance().Status.ClusterSettings.Keys; strings.Join(keys, ",") != "a.b" {
 		t.Fatalf("owns %v", keys)
+	}
+}
+
+func manyKeys(prefix string, n int) map[string]apiextensionsv1.JSON {
+	m := map[string]apiextensionsv1.JSON{}
+	for i := 0; i < n; i++ {
+		m[fmt.Sprintf("%s.k%03d", prefix, i)] = apiextensionsv1.JSON{Raw: []byte(`1`)}
+	}
+	return m
+}
+
+// Failed attempts can leave more owned keys than status holds next to a new
+// spec; the dropped ones are reset first, and the new ones applied after.
+func TestReconcileResetsDroppedKeysFirstWhenOwnedKeysWouldOverflow(t *testing.T) {
+	k := newCluster(t)
+	i := smallInstance()
+	i.Spec.ClusterSettings = manyKeys("a", 256)
+	k.create(i)
+	for step := 0; step < 4; step++ {
+		k.reconcile()
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.reconcile()
+	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.ClusterSettings = manyKeys("b", 256) })
+	k.settings.fail = errors.New("refused")
+	k.reconcile()
+	if n := len(k.instance().Status.ClusterSettings.Keys); n != 512 {
+		t.Fatalf("owns %d keys after a failed swap, want 512", n)
+	}
+	k.settings.fail = nil
+	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.ClusterSettings = manyKeys("c", 256) })
+	k.now = k.now.Add(31 * time.Second)
+	sent := len(k.settings.bodies)
+	k.reconcile()
+	k.reconcile()
+	bodies := k.settings.bodies[sent:]
+	if len(bodies) != 2 || strings.Contains(bodies[0], `"c.k000"`) || !strings.Contains(bodies[0], `"a.k000":null`) ||
+		!strings.Contains(bodies[0], `"b.k255":null`) || !strings.Contains(bodies[1], `"c.k000":1`) {
+		t.Fatalf("sent %d bodies: %.200v", len(bodies), bodies)
+	}
+	got := k.instance().Status.ClusterSettings
+	if len(got.Keys) != 256 || got.Keys[0] != "c.k000" {
+		t.Fatalf("owns %d keys starting %v", len(got.Keys), got.Keys[:1])
 	}
 }

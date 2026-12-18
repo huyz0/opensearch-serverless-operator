@@ -14,7 +14,9 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
 )
@@ -148,6 +150,10 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 		r.setCondition(instance, ConditionClusterSettings, metav1.ConditionFalse, "WaitingForIngest", "waiting for a ready ingest Pod")
 		return settingsRetry, nil
 	}
+	if last, failed := r.settingsFailedAt[instance.UID]; failed && r.Now().Sub(last) < settingsRetry {
+		return settingsRetry - r.Now().Sub(last), nil
+	}
+	url := fmt.Sprintf("http://%s.%s.svc:%d", RoleServiceName(instance, v1alpha2.RoleIngest), instance.Namespace, httpPort)
 	body, keys := clusterSettingsBody(&instance.Spec, applied.Keys)
 	// Own the union first: the old keys, which this PUT may reset, and the
 	// new ones, which it sets. A status write that fails here sends nothing.
@@ -155,19 +161,64 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 	for _, k := range append(append([]string{}, applied.Keys...), keys...) {
 		union[k] = true
 	}
+	if len(union) > maxOwnedKeys {
+		// Failed attempts left more owned keys than status holds next to the
+		// new ones: reset the ones the spec dropped first, setting nothing.
+		var kept []string
+		for _, k := range applied.Keys {
+			if _, ok := instance.Spec.ClusterSettings[k]; ok {
+				kept = append(kept, k)
+			}
+		}
+		resetOnly := &v1alpha2.OpenSearchServerlessSpec{}
+		resetBody, _ := clusterSettingsBody(resetOnly, droppedKeys(applied.Keys, instance.Spec.ClusterSettings))
+		if err := r.Settings.PutClusterSettings(ctx, url, resetBody); err != nil {
+			r.settingsFailed(instance, err)
+			return settingsRetry, nil
+		}
+		instance.Status.ClusterSettings = &v1alpha2.ClusterSettingsStatus{Generation: applied.Generation, Hash: applied.Hash, Keys: kept}
+		return progressRequeue, nil
+	}
 	if pending := sortedKeys(union); strings.Join(pending, "\x00") != strings.Join(applied.Keys, "\x00") {
+		previous := instance.Status.ClusterSettings
 		instance.Status.ClusterSettings = &v1alpha2.ClusterSettingsStatus{Generation: applied.Generation, Hash: applied.Hash, Keys: pending}
 		if err := r.Status().Update(ctx, instance); err != nil {
+			instance.Status.ClusterSettings = previous
 			return 0, err
 		}
 	}
-	url := fmt.Sprintf("http://%s.%s.svc:%d", RoleServiceName(instance, v1alpha2.RoleIngest), instance.Namespace, httpPort)
 	if err := r.Settings.PutClusterSettings(ctx, url, body); err != nil {
-		r.setCondition(instance, ConditionClusterSettings, metav1.ConditionFalse, "ApplyFailed", err.Error())
+		r.settingsFailed(instance, err)
 		return settingsRetry, nil
 	}
+	delete(r.settingsFailedAt, instance.UID)
 	instance.Status.ClusterSettings = &v1alpha2.ClusterSettingsStatus{Generation: instance.Generation, Hash: hash, Keys: keys}
 	r.setCondition(instance, ConditionClusterSettings, metav1.ConditionTrue, "Applied",
 		fmt.Sprintf("%d settings persisted at generation %d", len(keys), instance.Generation))
 	return 0, nil
+}
+
+// maxOwnedKeys is status.clusterSettings.keys' cap: the spec's 256 keys
+// and as many owned ones waiting for a reset.
+const maxOwnedKeys = 512
+
+// settingsFailed reports a failed PUT and holds the next attempt for
+// settingsRetry, however often the instance is reconciled meanwhile.
+func (r *Reconciler) settingsFailed(instance *v1alpha2.OpenSearchServerless, err error) {
+	if r.settingsFailedAt == nil {
+		r.settingsFailedAt = map[types.UID]time.Time{}
+	}
+	r.settingsFailedAt[instance.UID] = r.Now()
+	r.setCondition(instance, ConditionClusterSettings, metav1.ConditionFalse, "ApplyFailed", err.Error())
+}
+
+// droppedKeys are the owned keys the spec no longer names.
+func droppedKeys(owned []string, spec map[string]apiextensionsv1.JSON) []string {
+	var dropped []string
+	for _, k := range owned {
+		if _, ok := spec[k]; !ok {
+			dropped = append(dropped, k)
+		}
+	}
+	return dropped
 }

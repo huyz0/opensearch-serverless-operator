@@ -33,6 +33,9 @@ type Reconciler struct {
 	client.Client
 	// Settings persists spec.clusterSettings; SetupWithManager defaults it.
 	Settings SettingsClient
+	// settingsFailedAt holds back the next PUT after a failure. One worker
+	// reconciles, so it needs no lock.
+	settingsFailedAt map[types.UID]time.Time
 	// Direct reads around the cache: Secrets, so the operator needs get on
 	// Secrets and never list or watch, and the Pods a pass plans from, so a
 	// Pod it created a moment ago is never missing from the plan.

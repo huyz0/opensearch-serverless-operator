@@ -848,7 +848,7 @@ spec:
                       sent without being owned.
                     items:
                       type: string
-                    maxItems: 256
+                    maxItems: 512
                     type: array
                     x-kubernetes-list-type: set
                 type: object

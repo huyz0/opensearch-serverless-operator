@@ -378,7 +378,7 @@ type ClusterSettingsStatus struct {
 	// sent without being owned.
 	// +optional
 	// +listType=set
-	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:MaxItems=512
 	Keys []string `json:"keys,omitempty"`
 }
 
