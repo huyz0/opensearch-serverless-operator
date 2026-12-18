@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
@@ -168,6 +169,26 @@ func startManager(t *testing.T, workers int) (*apiMeter, client.Client, *fakeSet
 
 func ptr[T any](v T) *T { return &v }
 
+// reconcilePasses is how many passes the controller has run, from its
+// controller-runtime metric.
+func reconcilePasses(t *testing.T) float64 {
+	t.Helper()
+	families, err := crmetrics.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0.0
+	for _, f := range families {
+		if f.GetName() != "controller_runtime_reconcile_total" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			total += m.GetCounter().GetValue()
+		}
+	}
+	return total
+}
+
 // readyEveryPod marks each Pod without conditions Ready a minute ago, as a
 // kubelet would, and returns how many it marked.
 func readyEveryPod(t *testing.T, c client.Client) int {
@@ -265,6 +286,7 @@ func TestOperatorAPICost(t *testing.T) {
 
 	// Kubelet status churn: each Pod's status changes three times.
 	meter.reset()
+	passesBefore := reconcilePasses(t)
 	var list corev1.PodList
 	if err := c.List(ctx, &list, client.InNamespace("default")); err != nil {
 		t.Fatal(err)
@@ -284,7 +306,12 @@ func TestOperatorAPICost(t *testing.T) {
 	}
 	quiet(meter)
 	counts := report(t, fmt.Sprintf("status churn (%d Pod updates)", 3*len(list.Items)), meter)
-	t.Logf("pods LIST per Pod update: %.2f", float64(counts["LIST pods"])/float64(3*len(list.Items)))
+	passes := int(reconcilePasses(t) - passesBefore)
+	t.Logf("%d passes; pods LIST per Pod update: %.2f", passes, float64(counts["LIST pods"])/float64(3*len(list.Items)))
+	// The churn must have woken the operator, or no request proves nothing.
+	if passes < instances {
+		t.Fatalf("only %d passes for %d Pod updates", passes, 3*len(list.Items))
+	}
 	// Every pass plans from the cache once it shows the operator's own
 	// changes, and the pinned Secrets are re-read at most every recheckEvery.
 	if counts["LIST pods"] != 0 {

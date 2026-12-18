@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 
 // fakeSettings records each PUT _cluster/settings and fails while fail is set.
 type fakeSettings struct {
+	mu           sync.Mutex
 	urls, bodies []string
 	admins       []*adminCredentials
 	fail         error
@@ -37,6 +39,8 @@ type fakeSettings struct {
 }
 
 func (f *fakeSettings) PutClusterSettings(_ context.Context, url string, admin *adminCredentials, body []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.admins = append(f.admins, admin)
 	f.urls = append(f.urls, url)
 	f.bodies = append(f.bodies, string(body))

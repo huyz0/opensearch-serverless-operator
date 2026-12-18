@@ -10,9 +10,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,9 +22,10 @@ import (
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
 )
 
-// operatorCache stands in for the manager's cache: it hides objects without
-// the operator's name label, as CacheOptions does, and, while frozen, serves
-// the Pods it held when frozen, as a cache that has not caught up would.
+// operatorCache stands in for the manager's cache: it hides owned kinds
+// without the instance label, as CacheOptions does, and, while frozen,
+// serves the Pods it held when frozen, as a cache that has not caught up
+// would.
 type operatorCache struct {
 	client.Client
 	frozen []corev1.Pod
@@ -34,7 +37,7 @@ func (c *operatorCache) Get(ctx context.Context, key client.ObjectKey, obj clien
 	if err := c.Client.Get(ctx, key, read, opts...); err != nil {
 		return err
 	}
-	if _, owned := ownedKinds(read); owned && read.GetLabels()[LabelName] != nodeName {
+	if hidden(read) {
 		return apierrors.NewNotFound(schema.GroupResource{Resource: "hidden"}, key.Name)
 	}
 	reflect.ValueOf(obj).Elem().Set(reflect.ValueOf(read).Elem())
@@ -46,15 +49,30 @@ func (c *operatorCache) List(ctx context.Context, list client.ObjectList, opts .
 		pods.Items = append([]corev1.Pod{}, c.frozen...)
 		return nil
 	}
-	return c.Client.List(ctx, list, opts...)
+	if err := c.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	items, err := meta.ExtractList(list)
+	if err != nil {
+		return err
+	}
+	var kept []runtime.Object
+	for _, item := range items {
+		if !hidden(item.(client.Object)) {
+			kept = append(kept, item)
+		}
+	}
+	return meta.SetList(list, kept)
 }
 
-func ownedKinds(obj client.Object) (string, bool) {
+// hidden is an owned kind the label-filtered cache does not hold.
+func hidden(obj client.Object) bool {
 	switch obj.(type) {
-	case *corev1.Pod, *corev1.ConfigMap, *corev1.Service:
-		return "", true
+	case *corev1.Pod, *corev1.ConfigMap, *corev1.Service, *policyv1.PodDisruptionBudget:
+		_, labelled := obj.GetLabels()[LabelUID]
+		return !labelled
 	}
-	return "", false
+	return false
 }
 
 // freeze makes the cache serve the instance's Pods as they are now.
@@ -83,6 +101,53 @@ func TestReconcileNeverCreatesTwiceWhileTheCacheLags(t *testing.T) {
 	}
 	if n := len(k.pods()); n != 3 {
 		t.Fatalf("%d Pods for 3 replicas", n)
+	}
+}
+
+// The cache stays behind for minutes, as after a broken watch: every pass
+// still plans each change from a direct read.
+func TestReconcileNeverCreatesTwiceWhileTheCacheStaysBehind(t *testing.T) {
+	k, cache := cachedCluster(t)
+	k.create(smallInstance())
+	cache.freeze(t)
+	for step := 0; step < 8; step++ {
+		k.reconcile()
+		k.now = k.now.Add(time.Minute)
+	}
+	if n := len(k.pods()); n != 3 {
+		t.Fatalf("%d Pods for 3 replicas", n)
+	}
+}
+
+func TestReconcileRestoresTheLabelsTheCacheSelects(t *testing.T) {
+	k, _ := cachedCluster(t)
+	k.create(smallInstance())
+	k.reconcile()
+	ctx := context.Background()
+	name := PDBName(k.instance(), v1alpha2.RoleSearch, "zone-a")
+	var pdb policyv1.PodDisruptionBudget
+	if err := k.c.Get(ctx, client.ObjectKey{Namespace: "default", Name: name}, &pdb); err != nil {
+		t.Fatal(err)
+	}
+	pdb.Labels = nil
+	if err := k.c.Update(ctx, &pdb); err != nil {
+		t.Fatal(err)
+	}
+	cmName := ConfigMapName(k.instance(), v1alpha2.RoleSearch, k.instance().Status.Revision)
+	var cm corev1.ConfigMap
+	if err := k.c.Get(ctx, client.ObjectKey{Namespace: "default", Name: cmName}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	cm.Labels = nil
+	if err := k.c.Update(ctx, &cm); err != nil {
+		t.Fatal(err)
+	}
+	k.reconcile()
+	if err := k.c.Get(ctx, client.ObjectKey{Namespace: "default", Name: name}, &pdb); err != nil || pdb.Labels[LabelUID] == "" {
+		t.Fatalf("PDB labels not restored: %v %v", pdb.Labels, err)
+	}
+	if err := k.c.Get(ctx, client.ObjectKey{Namespace: "default", Name: cmName}, &cm); err != nil || cm.Labels[LabelUID] == "" {
+		t.Fatalf("ConfigMap labels not restored: %v %v", cm.Labels, err)
 	}
 }
 

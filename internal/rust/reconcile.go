@@ -106,17 +106,13 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		r.setReady(instance, metav1.ConditionFalse, "InvalidSpec", err.Error())
 		return ctrl.Result{}, nil
 	}
-	credentials, admin, err := r.pinnedSecrets(ctx, instance)
+	credentials, admin, readNow, err := r.pinnedSecrets(ctx, instance)
 	if err != nil {
 		r.setReady(instance, metav1.ConditionFalse, "CredentialsUnavailable", err.Error())
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	instance.Status.CredentialsUID = credentials
-	pins := credentials
-	if admin != nil {
-		pins += "," + admin.uid
-	}
-	revision := Revision(instance, pins)
+	revision := Revision(instance, pins(credentials, admin))
 	instance.Status.Revision = revision
 
 	for _, role := range instance.Spec.Roles() {
@@ -143,13 +139,37 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		return ctrl.Result{}, err
 	}
 
-	pods, err := r.pods(ctx, instance)
+	// Plan from the cache; a pass that would change a Pod plans again from
+	// a direct read and makes the change that one calls for, so a cache
+	// however far behind never creates or deletes a Pod by itself.
+	pods, err := r.listPods(ctx, r.Client, instance)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	now := r.Now()
 	groups := Groups(instance, pods)
 	action := Plan(groups, revision, now)
+	if action.Kind == ActionCreate || action.Kind == ActionDelete {
+		if pods, err = r.listPods(ctx, r.Direct, instance); err != nil {
+			return ctrl.Result{}, err
+		}
+		groups = Groups(instance, pods)
+		action = Plan(groups, revision, now)
+	}
+	if action.Kind == ActionCreate && !readNow {
+		// A new Pod reads the pinned Secrets by name: unless this pass read
+		// them, make sure they are still the ones the revision is from.
+		fresh, freshAdmin, err := r.readPinnedSecrets(ctx, instance)
+		if err != nil {
+			r.forgetPins(instance)
+			r.setReady(instance, metav1.ConditionFalse, "CredentialsUnavailable", err.Error())
+			return ctrl.Result{RequeueAfter: time.Minute}, nil
+		}
+		if pins(fresh, freshAdmin) != pins(credentials, admin) {
+			r.forgetPins(instance)
+			return ctrl.Result{Requeue: true}, nil
+		}
+	}
 	r.recordStatus(instance, groups, revision, action, now)
 	if err := r.collectConfigMaps(ctx, instance, revision, pods); err != nil {
 		return ctrl.Result{}, err
@@ -173,12 +193,11 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 	case ActionCreate:
 		pod := NodePod(instance, action.Role, action.Zone, revision)
 		if err := r.Create(ctx, pod); err != nil {
-			// A Secret or ServiceAccount the Pod needs may be gone: check
-			// them again on the next pass rather than after recheckEvery.
-			r.memo.with(instance, func(im *instanceMemo) { im.secrets, im.accessAt = nil, time.Time{} })
+			// A ServiceAccount the Pod needs may be gone: check it again on
+			// the next pass rather than after recheckEvery.
+			r.forgetPins(instance)
 			return ctrl.Result{}, fmt.Errorf("create %s Pod in %s: %w", action.Role, action.Zone, err)
 		}
-		r.expect(instance, pod.Name, "")
 		logger.Info("created node Pod", "pod", pod.Name, "role", action.Role, "zone", action.Zone, "reason", action.Reason)
 		return ctrl.Result{RequeueAfter: progressRequeue}, nil
 	case ActionDelete:
@@ -187,7 +206,6 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		if err := r.Delete(ctx, victim, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("delete Pod %s: %w", victim.Name, err)
 		}
-		r.expect(instance, "", uid)
 		logger.Info("deleted node Pod", "pod", victim.Name, "role", action.Role, "zone", action.Zone, "reason", action.Reason)
 		return ctrl.Result{RequeueAfter: progressRequeue}, nil
 	case ActionWait:
@@ -206,7 +224,9 @@ type adminCredentials struct{ uid, user, password string }
 // and, with security on, the admin's, and returns their UIDs. Both must be
 // immutable: the UIDs are part of the revision, so a replaced Secret rolls
 // the Pods, and an edited one could not.
-func (r *Reconciler) pinnedSecrets(ctx context.Context, instance *v1alpha2.OpenSearchServerless) (string, *adminCredentials, error) {
+// It also reports whether it read them in this call rather than recalling
+// them from a read less than recheckEvery ago.
+func (r *Reconciler) pinnedSecrets(ctx context.Context, instance *v1alpha2.OpenSearchServerless) (string, *adminCredentials, bool, error) {
 	var cached *pinned
 	now := r.Now()
 	r.memo.with(instance, func(im *instanceMemo) {
@@ -215,7 +235,7 @@ func (r *Reconciler) pinnedSecrets(ctx context.Context, instance *v1alpha2.OpenS
 		}
 	})
 	if cached != nil {
-		return cached.credentials, cached.admin, nil
+		return cached.credentials, cached.admin, false, nil
 	}
 	credentials, admin, err := r.readPinnedSecrets(ctx, instance)
 	if err == nil {
@@ -223,7 +243,7 @@ func (r *Reconciler) pinnedSecrets(ctx context.Context, instance *v1alpha2.OpenS
 			im.secrets, im.secretsAt, im.secretsGeneration = &pinned{credentials: credentials, admin: admin}, now, instance.Generation
 		})
 	}
-	return credentials, admin, err
+	return credentials, admin, true, err
 }
 
 // readPinnedSecrets reads and checks the pinned Secrets.
@@ -268,41 +288,22 @@ func (r *Reconciler) immutableSecret(ctx context.Context, namespace, what, name 
 	return &secret, nil
 }
 
-// pods are the instance's node Pods, from the cache once it shows the last
-// Pod change a pass made, and read directly until then, so a Pod created a
-// moment ago is never missing from the plan and one deleted is never
-// counted as serving.
-func (r *Reconciler) pods(ctx context.Context, instance *v1alpha2.OpenSearchServerless) ([]*corev1.Pod, error) {
-	pods, err := r.listPods(ctx, r.Client, instance)
-	if err != nil {
-		return nil, err
+// pins identifies the pinned Secrets a revision is computed from.
+func pins(credentials string, admin *adminCredentials) string {
+	if admin == nil {
+		return credentials
 	}
-	now := r.Now()
-	direct := false
-	r.memo.with(instance, func(im *instanceMemo) {
-		if im.created == "" && im.deleted == "" {
-			return
-		}
-		if im.expected(pods) || now.After(im.changedAt.Add(expectWithin)) {
-			im.created, im.deleted = "", ""
-			return
-		}
-		direct = true
-	})
-	if !direct {
-		return pods, nil
-	}
-	return r.listPods(ctx, r.Direct, instance)
+	return credentials + "," + admin.uid
 }
 
-// expect records a Pod change the cache must show before a pass plans from it.
-func (r *Reconciler) expect(instance *v1alpha2.OpenSearchServerless, created string, deleted types.UID) {
-	now := r.Now()
-	r.memo.with(instance, func(im *instanceMemo) {
-		im.created, im.deleted, im.changedAt = created, deleted, now
-	})
+// forgetPins makes the next pass re-read the pinned Secrets and the node's
+// membership access.
+func (r *Reconciler) forgetPins(instance *v1alpha2.OpenSearchServerless) {
+	r.memo.with(instance, func(im *instanceMemo) { im.secrets, im.accessAt = nil, time.Time{} })
 }
 
+// listPods reads the instance's node Pods from reader: the cache, or the
+// API server directly.
 func (r *Reconciler) listPods(ctx context.Context, reader client.Reader, instance *v1alpha2.OpenSearchServerless) ([]*corev1.Pod, error) {
 	var list corev1.PodList
 	if err := reader.List(ctx, &list, client.InNamespace(instance.Namespace), client.MatchingLabels{LabelUID: string(instance.UID)}); err != nil {
@@ -330,6 +331,12 @@ func (r *Reconciler) ensureConfigMap(ctx context.Context, want *corev1.ConfigMap
 	}
 	if !ownedBy(&have, want) || have.Data["opensearch.yml"] != want.Data["opensearch.yml"] {
 		return fmt.Errorf("ConfigMap %s exists and is not this instance's rendered file", want.Name)
+	}
+	if !equalStrings(have.Labels, want.Labels) {
+		// Without them the cache cannot see it; labels stay editable on an
+		// immutable ConfigMap.
+		have.Labels = want.Labels
+		return r.Update(ctx, &have)
 	}
 	return nil
 }
@@ -434,10 +441,11 @@ func (r *Reconciler) applyPDB(ctx context.Context, want *policyv1.PodDisruptionB
 		return fmt.Errorf("PodDisruptionBudget %s exists and is not owned by this instance", want.Name)
 	}
 	if have.Spec.MinAvailable != nil && *have.Spec.MinAvailable == *want.Spec.MinAvailable &&
-		have.Spec.Selector != nil && equalStrings(have.Spec.Selector.MatchLabels, want.Spec.Selector.MatchLabels) {
+		have.Spec.Selector != nil && equalStrings(have.Spec.Selector.MatchLabels, want.Spec.Selector.MatchLabels) &&
+		equalStrings(have.Labels, want.Labels) {
 		return nil
 	}
-	have.Spec.MinAvailable, have.Spec.Selector = want.Spec.MinAvailable, want.Spec.Selector
+	have.Spec.MinAvailable, have.Spec.Selector, have.Labels = want.Spec.MinAvailable, want.Spec.Selector, want.Labels
 	return r.Update(ctx, &have)
 }
 

@@ -4,15 +4,9 @@ import (
 	"sync"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
-
-// expectWithin is how long a Pod create or delete may take to show in the
-// cache before a pass stops reading Pods around it; past it, the next
-// direct read is the truth anyway.
-const expectWithin = 30 * time.Second
 
 // recheckEvery is how often a pass re-reads what only a person changes
 // between rollouts: the pinned Secrets and the node's membership access.
@@ -42,11 +36,6 @@ type instanceMemo struct {
 	secretsGeneration int64
 	// accessAt is when the node's membership access was last found intact.
 	accessAt time.Time
-	// created and deleted are the Pod changes the cache must show before a
-	// pass plans from it, made at changedAt.
-	created   string
-	deleted   types.UID
-	changedAt time.Time
 }
 
 // pinned is what pinnedSecrets returns.
@@ -96,20 +85,4 @@ func (m *memo) size() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.m)
-}
-
-// expected reports whether the cached Pods already show the last create
-// and delete. A deleted Pod counts as shown once it is gone or terminating.
-func (im *instanceMemo) expected(pods []*corev1.Pod) bool {
-	created := im.created == ""
-	deleted := true
-	for _, pod := range pods {
-		if pod.Name == im.created {
-			created = true
-		}
-		if pod.UID == im.deleted && pod.DeletionTimestamp == nil {
-			deleted = false
-		}
-	}
-	return created && deleted
 }

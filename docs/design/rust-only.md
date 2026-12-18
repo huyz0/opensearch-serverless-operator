@@ -484,15 +484,27 @@ Each pass used to read every Pod of its instance and its Secrets past the
 cache, so a fleet's own probes cost a LIST per status change, growing with
 Pods per instance. Now:
 
-- Pods come from the cache. A pass that just created or deleted a Pod reads
-  directly until the cache shows that change (or `expectWithin`, 30 s,
-  passes), so a Pod is never created twice for one slot.
-- The cache holds only objects with the operator's name label. A create
-  that finds its name taken reads the object directly and checks its owner.
-- The pinned Secrets and the node's membership access are re-read every
-  `recheckEvery` (30 s), on a spec change, and after a failed Pod create;
-  a Secret replaced under the same name rolls the Pods within 30 s.
+- Passes plan from the cache. A pass whose plan creates or deletes a Pod
+  plans again from a direct read and makes the change that one calls for, so
+  a cache however far behind (a broken watch, an API server restart) never
+  creates or deletes a Pod by itself. That costs one LIST per Pod change.
+- The cache holds only objects carrying the instance UID label, which every
+  read selects on too; the operator puts back that label if someone removes
+  it from a ConfigMap, Service or PDB. A create that finds its name taken
+  reads the object directly and checks its owner.
+- The pinned Secrets and the node's membership access are re-read on the
+  first pass 30 s (`recheckEvery`) after the last read, on any spec change,
+  before each Pod create, and after a failed create. Rotating by a new name
+  (the configure guide) is seen at once. A Secret replaced under the same
+  name is seen on the first pass 30 s later, and until then a settings PUT
+  may still send the old admin password.
 - `--workers` (default 4) reconciles instances in parallel, so one slow
   settings PUT (up to 10 s) no longer holds every other instance.
 - What a pass remembers per instance, Secret values included, is dropped
   when the instance is gone or recreated under its name.
+
+Review (two independent reviews): both found that the first version, which
+trusted the cache once 30 s had passed after its own change, could create a
+Pod twice behind a stalled watch; the direct re-plan above replaced it. Both
+also found the name-label selector could hide a relabelled Pod from the cache
+but not from direct reads; both readers now select on the instance label.
