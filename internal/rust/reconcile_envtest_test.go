@@ -28,11 +28,17 @@ import (
 type fakeSettings struct {
 	urls, bodies []string
 	fail         error
+	// during runs inside a PUT, as a user editing the spec meanwhile would.
+	during func()
 }
 
 func (f *fakeSettings) PutClusterSettings(_ context.Context, url string, body []byte) error {
 	f.urls = append(f.urls, url)
 	f.bodies = append(f.bodies, string(body))
+	if f.during != nil {
+		f.during()
+		f.during = nil
+	}
 	return f.fail
 }
 
@@ -353,5 +359,90 @@ func TestReconcilePersistsClusterSettingsOncePerGeneration(t *testing.T) {
 	}
 	if after.Status.Revision != revision {
 		t.Fatal("a cluster settings change rolled the Pods")
+	}
+}
+
+// readyWithSettings brings an instance with the given cluster settings to
+// Ready with them applied.
+func readyWithSettings(t *testing.T, settings map[string]string) *cluster {
+	k := newCluster(t)
+	i := smallInstance()
+	i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{}
+	for key, v := range settings {
+		i.Spec.ClusterSettings[key] = apiextensionsv1.JSON{Raw: []byte(v)}
+	}
+	k.create(i)
+	for step := 0; step < 4; step++ {
+		k.reconcile()
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.reconcile()
+	return k
+}
+
+func (k *cluster) edit(change func(*v1alpha2.OpenSearchServerless)) {
+	k.t.Helper()
+	i := k.instance()
+	change(i)
+	if err := k.c.Update(context.Background(), i); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
+func (k *cluster) lastBody() string {
+	if len(k.settings.bodies) == 0 {
+		return ""
+	}
+	return k.settings.bodies[len(k.settings.bodies)-1]
+}
+
+func TestReconcileSendsNothingForAnUnrelatedSpecChange(t *testing.T) {
+	k := readyWithSettings(t, map[string]string{"a.b": `1`})
+	sent := len(k.settings.bodies)
+	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.Search.Zones[0].Replicas = 3 })
+	for step := 0; step < 3; step++ {
+		k.reconcile()
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.reconcile()
+	if len(k.settings.bodies) != sent {
+		t.Fatalf("a replica change sent %d PUTs", len(k.settings.bodies)-sent)
+	}
+}
+
+func TestReconcileResetsEveryOwnedKeyWhenTheSpecEmpties(t *testing.T) {
+	k := readyWithSettings(t, map[string]string{"a.b": `1`, "c.d": `"x"`})
+	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.ClusterSettings = nil })
+	k.reconcile()
+	if want := `{"persistent":{"a.b":null,"c.d":null}}`; k.lastBody() != want {
+		t.Fatalf("sent %s, want %s", k.lastBody(), want)
+	}
+	if got := k.instance().Status.ClusterSettings; len(got.Keys) != 0 {
+		t.Fatalf("still owns %v", got.Keys)
+	}
+}
+
+// A key sent in a pass whose final status write is lost is still owned, so
+// dropping it later resets it.
+func TestReconcileOwnsAKeyBeforeSendingIt(t *testing.T) {
+	k := readyWithSettings(t, map[string]string{"a.b": `1`})
+	k.edit(func(i *v1alpha2.OpenSearchServerless) {
+		i.Spec.ClusterSettings["typo.key"] = apiextensionsv1.JSON{Raw: []byte(`2`)}
+	})
+	// The user edits the spec again while the PUT is in flight, so the pass's
+	// final status write conflicts and is dropped.
+	k.settings.during = func() {
+		k.edit(func(i *v1alpha2.OpenSearchServerless) { delete(i.Spec.ClusterSettings, "typo.key") })
+	}
+	k.reconcile()
+	if !strings.Contains(k.lastBody(), `"typo.key":2`) {
+		t.Fatalf("typo.key was not sent: %s", k.lastBody())
+	}
+	k.reconcile()
+	if want := `{"persistent":{"a.b":1,"typo.key":null}}`; k.lastBody() != want {
+		t.Fatalf("sent %s, want %s", k.lastBody(), want)
+	}
+	if keys := k.instance().Status.ClusterSettings.Keys; strings.Join(keys, ",") != "a.b" {
+		t.Fatalf("owns %v", keys)
 	}
 }

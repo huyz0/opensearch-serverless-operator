@@ -836,9 +836,16 @@ spec:
                       were applied.
                     format: int64
                     type: integer
+                  hash:
+                    description: |-
+                      Hash identifies the clusterSettings last applied, so a spec change that
+                      leaves them alone sends nothing.
+                    type: string
                   keys:
-                    description: 'Keys are the settings the operator owns: those it
-                      set and has not reset.'
+                    description: |-
+                      Keys are the settings the operator owns: those it set or is about to set
+                      and has not reset. They are recorded before each PUT, so a key is never
+                      sent without being owned.
                     items:
                       type: string
                     maxItems: 256

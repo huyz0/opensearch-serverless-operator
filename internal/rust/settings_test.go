@@ -49,3 +49,22 @@ func TestHTTPSettingsSendsAPutAndReportsRefusals(t *testing.T) {
 		t.Fatalf("refusal: %v", err)
 	}
 }
+
+func TestHTTPSettingsNeitherFollowsRedirectsNorUsesAProxy(t *testing.T) {
+	followed := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			followed = true
+			return
+		}
+		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	err := (HTTPSettings{}).PutClusterSettings(context.Background(), server.URL, []byte(`{}`))
+	if err == nil || !strings.Contains(err.Error(), "307") || followed {
+		t.Fatalf("redirect followed=%v err=%v", followed, err)
+	}
+	if settingsHTTP.Transport.(*http.Transport).Proxy != nil {
+		t.Fatal("the settings client reads the proxy environment")
+	}
+}

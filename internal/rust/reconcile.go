@@ -122,7 +122,6 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	settingsAfter := r.applyClusterSettings(ctx, instance, pods)
 	now := r.Now()
 	groups := Groups(instance, pods)
 	action := Plan(groups, revision, now)
@@ -131,6 +130,19 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		return ctrl.Result{}, err
 	}
 
+	// Pod changes go first; settings are applied on passes that change no
+	// Pod, so a slow node never delays a create or delete.
+	var settingsAfter time.Duration
+	if action.Kind != ActionCreate && action.Kind != ActionDelete {
+		after, err := r.applyClusterSettings(ctx, instance, pods)
+		if err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{Requeue: true}, nil
+			}
+			return ctrl.Result{}, err
+		}
+		settingsAfter = after
+	}
 	logger := log.FromContext(ctx)
 	switch action.Kind {
 	case ActionCreate:
