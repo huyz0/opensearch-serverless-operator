@@ -83,4 +83,4 @@ jobs:
           tar -xzf "$archive" -C "$test_assets"
           export KUBEBUILDER_ASSETS="$test_assets/controller-tools/envtest"
           export PATH="$KUBEBUILDER_ASSETS:$PATH"
-          go test -mod=readonly -count=1 -tags envtest ./api/v1alpha2 ./internal/controller ./internal/tlsconfig ./internal/workload ./pkg/podlifecycle/kubernetes ./tools/releasecheck ./cmd/rollout-evidence-publisher
+          go test -mod=readonly -count=1 -tags envtest ./api/v1alpha2 ./internal/rust ./internal/controller ./internal/tlsconfig ./internal/workload ./pkg/podlifecycle/kubernetes ./tools/releasecheck ./cmd/rollout-evidence-publisher

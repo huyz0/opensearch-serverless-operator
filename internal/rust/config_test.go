@@ -1,0 +1,239 @@
+package rust
+
+import (
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
+)
+
+func testInstance() *v1alpha2.OpenSearchServerless {
+	pool := func(zone string, memory string) *v1alpha2.Pool {
+		return &v1alpha2.Pool{
+			Zones: []v1alpha2.Zone{{Name: zone, Replicas: 2, MinServing: 1}},
+			Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse(memory),
+			}},
+		}
+	}
+	return &v1alpha2.OpenSearchServerless{
+		ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "ns", UID: "uid-1"},
+		Spec: v1alpha2.OpenSearchServerlessSpec{
+			Image:      "registry.example/oss-node@sha256:" + strings.Repeat("a", 64),
+			Membership: v1alpha2.MembershipS3Lease,
+			Store: v1alpha2.Store{S3: v1alpha2.S3Store{Bucket: "bucket", Region: "us-east-1", Endpoint: "http://rustfs:9000",
+				CredentialsSecretRef: v1alpha2.LocalReference{Name: "s3"}}},
+			NodeSettings: v1alpha2.NodeSettings{"serverless.node.edge_threads": "4"},
+			Ingest:       pool("zone-a", "2Gi"),
+			Search:       pool("zone-b", "1Gi"),
+		},
+	}
+}
+
+// fileSettings parses the rendered file back into a map.
+func fileSettings(t *testing.T, text string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, line := range strings.Split(text, "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, ": ")
+		if !ok {
+			t.Fatalf("bad line %q", line)
+		}
+		out[key] = strings.Trim(value, `"`)
+	}
+	return out
+}
+
+func TestNodeConfigRendersOwnedAndDerivedKeys(t *testing.T) {
+	i := testInstance()
+	i.Spec.NodeSettings["http.max_content_length"] = "100mb"
+	i.Spec.Search.NodeSettings = v1alpha2.NodeSettings{"serverless.node.edge_threads": "8"}
+	i.Spec.SecretSettings = v1alpha2.SecretSettings{"serverless.node.security_ldap_bind_password": {SecretRef: v1alpha2.LocalReference{Name: "ldap"}, Key: "pw"}}
+	size := resource.MustParse("4Gi")
+	i.Spec.Search.PageCache = &v1alpha2.PageCache{Size: &size}
+	i.Spec.Edge = &v1alpha2.Edge{TLS: &v1alpha2.EdgeTLS{Port: 9443, SecretRef: v1alpha2.LocalReference{Name: "tls"}}, H3: &v1alpha2.Listener{Port: 9443}}
+	ingest := fileSettings(t, NodeConfig(i, v1alpha2.RoleIngest))
+	search := fileSettings(t, NodeConfig(i, v1alpha2.RoleSearch))
+	want := map[string]string{
+		"cluster.name": "demo", "serverless.node.roles": "ingest", "serverless.node.base": "uid-1/",
+		"serverless.node.store": "s3", "serverless.node.s3_bucket": "bucket", "serverless.node.s3_access_key": "${S3_ACCESS_KEY_ID}",
+		"serverless.node.memory_bytes": "1610612736", "serverless.node.page_cache_bytes": "1073741824",
+		"serverless.node.edge_threads": "4", "http.max_content_length": "100mb",
+		"serverless.node.security_ldap_bind_password": "${SECRET_SETTING_0}",
+		"serverless.node.edge_tls_addr":               "0.0.0.0:9443", "serverless.node.edge_h3_addr": "0.0.0.0:9443",
+	}
+	for k, v := range want {
+		if ingest[k] != v {
+			t.Errorf("ingest %s = %q, want %q", k, ingest[k], v)
+		}
+	}
+	if search["serverless.node.roles"] != "search" || search["serverless.node.edge_threads"] != "8" ||
+		search["serverless.node.page_cache_bytes"] != "4294967296" || search["serverless.node.memory_bytes"] != "805306368" {
+		t.Errorf("search pool overrides not rendered: %v", search)
+	}
+}
+
+func TestNodeConfigQuotesValues(t *testing.T) {
+	i := testInstance()
+	i.Spec.NodeSettings["a.b"] = "x\"\nserverless.node.store: fs"
+	text := NodeConfig(i, v1alpha2.RoleIngest)
+	if strings.Contains(text, "\nserverless.node.store: fs") {
+		t.Fatalf("a value broke out of its line:\n%s", text)
+	}
+}
+
+func TestValidate(t *testing.T) {
+	cases := map[string]struct {
+		mutate func(*v1alpha2.OpenSearchServerless)
+		want   string
+	}{
+		"valid":                {func(*v1alpha2.OpenSearchServerless) {}, ""},
+		"unknown node setting": {func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["serverless.node.nope"] = "1" }, "not a node setting"},
+		"value and group": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.Search.NodeSettings = v1alpha2.NodeSettings{"foo": "1", "foo.bar": "2"}
+		}, "both a value and a group"},
+		"group over an owned key":   {func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["node.name.x"] = "1" }, "both a value and a group"},
+		"value over an owned group": {func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["node"] = "1" }, "both a value and a group"},
+		"unknown placeholder":       {func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["a.b"] = "${NOPE}" }, "defines no NOPE"},
+		"unclosed placeholder":      {func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["a.b"] = "${POD_NAME" }, "not closed"},
+		"placeholder with default": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.NodeSettings["a.b"] = "${NOPE:${POD_NAME}}-x"
+		}, ""},
+		"placeholder of a pod variable": {func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["a.b"] = "${POD_IP}" }, ""},
+		"bad placeholder in a default":  {func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["a.b"] = "${NOPE:${ALSO_NOPE}}" }, "defines no ALSO_NOPE"},
+		"membership in cluster settings": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"serverless.membership.poll_ms": {Raw: []byte(`500`)}}
+		}, "follows spec.membership"},
+		"cluster settings before they are applied": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"search.max_buckets": {Raw: []byte(`100`)}}
+		}, "not applied"},
+		"security before probes carry credentials": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.Security = &v1alpha2.Security{AdminSecretRef: v1alpha2.LocalReference{Name: "admin"}}
+		}, "security: not supported"},
+		"name with a dot":         {func(i *v1alpha2.OpenSearchServerless) { i.Name = "prod.search" }, "metadata.name"},
+		"name with a digit first": {func(i *v1alpha2.OpenSearchServerless) { i.Name = "1st" }, "metadata.name"},
+		"name too long":           {func(i *v1alpha2.OpenSearchServerless) { i.Name = strings.Repeat("a", 43) }, "metadata.name"},
+		"longest name":            {func(i *v1alpha2.OpenSearchServerless) { i.Name = strings.Repeat("a", 42) }, ""},
+		"kubernetes membership":   {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Membership = v1alpha2.MembershipKubernetes }, "not supported"},
+		"no CPU":                  {func(i *v1alpha2.OpenSearchServerless) { delete(i.Spec.Search.Resources.Requests, corev1.ResourceCPU) }, "CPU request"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			i := testInstance()
+			tc.mutate(i)
+			err := Validate(i)
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatalf("refused: %v", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("error %v does not mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// Every serverless.node.* key the operator owns is one the pinned node reads,
+// so a renamed node key shows up here rather than as a node that will not boot.
+func TestOwnedNodeKeysAreNodeSettings(t *testing.T) {
+	for _, key := range v1alpha2.OwnedSettingKeys {
+		if strings.HasPrefix(key, "serverless.node.") && !knownNodeSettings[key] {
+			t.Errorf("%s is owned but not in node_settings.txt", key)
+		}
+	}
+	i := testInstance()
+	i.Spec.Security = &v1alpha2.Security{AdminSecretRef: v1alpha2.LocalReference{Name: "admin"}}
+	i.Spec.Edge = &v1alpha2.Edge{TLS: &v1alpha2.EdgeTLS{Port: 9443, SecretRef: v1alpha2.LocalReference{Name: "t"}, ClientCASecretRef: &v1alpha2.LocalReference{Name: "c"}},
+		H2C: &v1alpha2.Listener{Port: 9201}, GRPC: &v1alpha2.Listener{Port: 9202}, H3: &v1alpha2.Listener{Port: 9443}}
+	i.Spec.Plugins = []v1alpha2.Plugin{{Name: "p1", Image: "x@sha256:" + strings.Repeat("b", 64)}}
+	owned := map[string]bool{}
+	for _, k := range v1alpha2.OwnedSettingKeys {
+		owned[k] = true
+	}
+	for key := range nodeSettings(i, v1alpha2.RoleIngest) {
+		if strings.HasPrefix(key, "serverless.node.") && !knownNodeSettings[key] {
+			t.Errorf("rendered %s is not a node setting", key)
+		}
+		if key != "serverless.node.edge_threads" && !owned[key] {
+			t.Errorf("rendered %s is not refused to users", key)
+		}
+	}
+}
+
+func TestNodePodShape(t *testing.T) {
+	i := testInstance()
+	i.Spec.Files = []v1alpha2.FileMount{{Name: "ldap-ca", SecretRef: &v1alpha2.LocalReference{Name: "ldap"}}}
+	i.Spec.Edge = &v1alpha2.Edge{TLS: &v1alpha2.EdgeTLS{Port: 9443, SecretRef: v1alpha2.LocalReference{Name: "tls"}}, H3: &v1alpha2.Listener{Port: 9443}}
+	pod := NodePod(i, v1alpha2.RoleSearch, "zone-b", "rev1234567890abcd")
+	c := pod.Spec.Containers[0]
+	if got := strings.Join(c.Args, " "); got != "-Enode.name=$(POD_NAME) -Eserverless.node.advertise_addr=$(POD_IP):9300 -Enode.attr.zone=zone-b" {
+		t.Errorf("args %q", got)
+	}
+	mounted := false
+	for _, m := range c.VolumeMounts {
+		if m.MountPath == "/etc/oss-files/ldap-ca" && m.ReadOnly {
+			mounted = true
+		}
+	}
+	if !mounted {
+		t.Errorf("file not mounted under /etc/oss-files: %v", c.VolumeMounts)
+	}
+	udp := false
+	for _, p := range c.Ports {
+		if p.Name == "h3" && p.Protocol == corev1.ProtocolUDP && p.ContainerPort == 9443 {
+			udp = true
+		}
+	}
+	if !udp {
+		t.Errorf("no UDP h3 port: %v", c.Ports)
+	}
+	if pod.Labels[LabelZone] != "zone-b" || pod.Labels[LabelRole] != "search" || pod.Labels[LabelRevision] != "rev1234567890abcd" {
+		t.Errorf("labels %v", pod.Labels)
+	}
+	for _, e := range c.Env {
+		if strings.HasPrefix(e.Name, "OSS_") {
+			t.Errorf("Pod sets deprecated %s", e.Name)
+		}
+	}
+	if *pod.Spec.TerminationGracePeriodSeconds != 120 || pod.Spec.AutomountServiceAccountToken == nil || *pod.Spec.AutomountServiceAccountToken {
+		t.Errorf("grace or token mount wrong")
+	}
+}
+
+func TestRevisionChangesWithNodeConfigOnly(t *testing.T) {
+	a := testInstance()
+	base := Revision(a, "c1")
+	b := testInstance()
+	b.Spec.Ingest.Zones[0].Replicas = 9
+	b.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"x.y": {Raw: []byte(`1`)}}
+	if Revision(b, "c1") != base {
+		t.Errorf("replicas or cluster settings changed the revision")
+	}
+	seconds := int64(30)
+	tolerate := func() *v1alpha2.OpenSearchServerless {
+		i := testInstance()
+		s := seconds
+		i.Spec.Search.Tolerations = []corev1.Toleration{{Key: "k", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &s}}
+		return i
+	}
+	if Revision(tolerate(), "c1") != Revision(tolerate(), "c1") {
+		t.Errorf("equal tolerations hash differently")
+	}
+	longer := tolerate()
+	*longer.Spec.Search.Tolerations[0].TolerationSeconds = 60
+	if Revision(longer, "c1") == Revision(tolerate(), "c1") {
+		t.Errorf("tolerationSeconds is not part of the revision")
+	}
+	c := testInstance()
+	c.Spec.NodeSettings["serverless.node.edge_threads"] = "5"
+	if Revision(c, "c1") == base || Revision(a, "c2") == base {
+		t.Errorf("node settings or credentials did not change the revision")
+	}
+}
