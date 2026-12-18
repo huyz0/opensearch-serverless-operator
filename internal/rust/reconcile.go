@@ -31,9 +31,10 @@ const (
 // Reconciler runs v1alpha2 instances.
 type Reconciler struct {
 	client.Client
-	// Secrets reads Secrets without a cache, so the operator needs get on
-	// Secrets and never list or watch.
-	Secrets client.Reader
+	// Direct reads around the cache: Secrets, so the operator needs get on
+	// Secrets and never list or watch, and the Pods a pass plans from, so a
+	// Pod it created a moment ago is never missing from the plan.
+	Direct client.Reader
 	// Now is the clock; tests replace it.
 	Now func() time.Time
 }
@@ -43,8 +44,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Now == nil {
 		r.Now = time.Now
 	}
-	if r.Secrets == nil {
-		r.Secrets = mgr.GetAPIReader()
+	if r.Direct == nil {
+		r.Direct = mgr.GetAPIReader()
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha2.OpenSearchServerless{}).
@@ -152,7 +153,7 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 func (r *Reconciler) credentialsUID(ctx context.Context, instance *v1alpha2.OpenSearchServerless) (string, error) {
 	var secret corev1.Secret
 	name := instance.Spec.Store.S3.CredentialsSecretRef.Name
-	if err := r.Secrets.Get(ctx, types.NamespacedName{Namespace: instance.Namespace, Name: name}, &secret); err != nil {
+	if err := r.Direct.Get(ctx, types.NamespacedName{Namespace: instance.Namespace, Name: name}, &secret); err != nil {
 		return "", fmt.Errorf("read credentials Secret %s: %w", name, err)
 	}
 	if secret.Immutable == nil || !*secret.Immutable {
@@ -166,7 +167,7 @@ func (r *Reconciler) credentialsUID(ctx context.Context, instance *v1alpha2.Open
 
 func (r *Reconciler) pods(ctx context.Context, instance *v1alpha2.OpenSearchServerless) ([]*corev1.Pod, error) {
 	var list corev1.PodList
-	if err := r.List(ctx, &list, client.InNamespace(instance.Namespace), client.MatchingLabels{LabelUID: string(instance.UID)}); err != nil {
+	if err := r.Direct.List(ctx, &list, client.InNamespace(instance.Namespace), client.MatchingLabels{LabelUID: string(instance.UID)}); err != nil {
 		return nil, err
 	}
 	var pods []*corev1.Pod
@@ -185,7 +186,13 @@ func (r *Reconciler) ensureConfigMap(ctx context.Context, want *corev1.ConfigMap
 	if apierrors.IsNotFound(err) {
 		return r.Create(ctx, want)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if !ownedBy(&have, want) || have.Data["opensearch.yml"] != want.Data["opensearch.yml"] {
+		return fmt.Errorf("ConfigMap %s exists and is not this instance's rendered file", want.Name)
+	}
+	return nil
 }
 
 // collectConfigMaps removes the instance's ConfigMaps of earlier revisions

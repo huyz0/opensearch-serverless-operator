@@ -203,7 +203,7 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 		mounts = append(mounts, corev1.VolumeMount{Name: name, MountPath: v1alpha2.FilesDir + "/" + f.Name, ReadOnly: true})
 	}
 
-	nonRoot, escalate, readOnly := true, false, true
+	nonRoot, escalate, readOnly, mountToken := true, false, true, false
 	grace, user := drainGrace, uid
 	affinity := &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
 		NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{
@@ -217,7 +217,7 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 			Affinity:                      affinity,
 			NodeSelector:                  pool.NodeSelector,
 			Tolerations:                   pool.Tolerations,
-			AutomountServiceAccountToken:  &escalate,
+			AutomountServiceAccountToken:  &mountToken,
 			Volumes:                       volumes,
 			Containers: []corev1.Container{{
 				Name:         "oss-node",
@@ -230,7 +230,7 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 				VolumeMounts: mounts,
 				ReadinessProbe: &corev1.Probe{
 					ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/_serverless/ready", Port: intstr.FromInt32(httpPort)}},
-					PeriodSeconds: 5, TimeoutSeconds: 2, FailureThreshold: 1,
+					PeriodSeconds: 5, TimeoutSeconds: 3, FailureThreshold: 2,
 				},
 				Lifecycle: &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{drainBinary}}}},
 				SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &escalate, ReadOnlyRootFilesystem: &readOnly,

@@ -50,7 +50,7 @@ func newCluster(t *testing.T) *cluster {
 		t.Fatal(err)
 	}
 	k := &cluster{t: t, c: c, now: time.Now()}
-	k.r = &Reconciler{Client: c, Secrets: c, Now: func() time.Time { return k.now }}
+	k.r = &Reconciler{Client: c, Direct: c, Now: func() time.Time { return k.now }}
 	immutable := true
 	if err := c.Create(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3", Namespace: "default"}, Immutable: &immutable,
 		Data: map[string][]byte{"access-key-id": []byte("a"), "secret-access-key": []byte("b")}}); err != nil {
@@ -264,5 +264,26 @@ func TestReconcileRemovesTheBudgetOfARemovedZone(t *testing.T) {
 	_ = k.c.List(context.Background(), &after, client.InNamespace("default"))
 	if len(before.Items) != 3 || len(after.Items) != 2 {
 		t.Fatalf("PDBs %d then %d, want 3 then 2", len(before.Items), len(after.Items))
+	}
+}
+
+func TestReconcileRefusesAConfigMapItDidNotRender(t *testing.T) {
+	k := newCluster(t)
+	k.create(smallInstance())
+	k.reconcile()
+	name := ConfigMapName(k.instance(), v1alpha2.RoleIngest, k.instance().Status.Revision)
+	var cm corev1.ConfigMap
+	if err := k.c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: name}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.c.Delete(context.Background(), &cm); err != nil {
+		t.Fatal(err)
+	}
+	foreign := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Data: map[string]string{"opensearch.yml": "serverless.node.store: fs\n"}}
+	if err := k.c.Create(context.Background(), foreign); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: k.key}); err == nil || !strings.Contains(err.Error(), "not this instance's rendered file") {
+		t.Fatalf("foreign ConfigMap accepted: %v", err)
 	}
 }

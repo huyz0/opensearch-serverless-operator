@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -71,10 +72,18 @@ func Validate(instance *v1alpha2.OpenSearchServerless) error {
 	if len(spec.Plugins) > 0 {
 		return fmt.Errorf("plugins: not supported by this operator version yet")
 	}
+	if spec.Security != nil {
+		// The node guards its readiness and drain routes too, so the probe
+		// and preStop need credentials first.
+		return fmt.Errorf("security: not supported by this operator version yet")
+	}
 	for _, key := range sortedKeys(spec.ClusterSettings) {
 		if strings.HasPrefix(key, "serverless.membership.") {
 			return fmt.Errorf("clusterSettings: %s follows spec.membership and cannot be set", key)
 		}
+	}
+	if len(spec.ClusterSettings) > 0 {
+		return fmt.Errorf("clusterSettings: not applied by this operator version yet")
 	}
 	for _, role := range spec.Roles() {
 		pool := spec.Pool(role)
@@ -277,8 +286,7 @@ func Revision(instance *v1alpha2.OpenSearchServerless, credentialsUID string) st
 	write("v1", spec.Image, credentialsUID, spec.Membership)
 	for _, role := range spec.Roles() {
 		pool := spec.Pool(role)
-		write("pool", role, NodeConfig(instance, role), pool.Resources.String())
-		write(fmt.Sprint(sortedKeys(pool.NodeSelector)), fmt.Sprint(pool.NodeSelector), fmt.Sprint(pool.Tolerations))
+		write("pool", role, NodeConfig(instance, role), jsonOf(pool.Resources), jsonOf(pool.NodeSelector), jsonOf(pool.Tolerations))
 	}
 	for i, key := range sortedKeys(spec.SecretSettings) {
 		ref := spec.SecretSettings[key]
@@ -297,6 +305,16 @@ func Revision(instance *v1alpha2.OpenSearchServerless, credentialsUID string) st
 		write("plugin", p.Name, p.Image)
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// jsonOf is a value's JSON encoding, stable for equal values: maps encode
+// with sorted keys and pointers by what they point at.
+func jsonOf(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
 }
 
 func refName(ref *v1alpha2.LocalReference) string {

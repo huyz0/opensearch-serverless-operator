@@ -126,6 +126,13 @@ func TestPlanWaitsForTheWritersToDrainBeforeRollingReaders(t *testing.T) {
 	expect(t, plan(i, pod("i2", "ingest", "a", "new", 50, 51), pod("s1", "search", "a", "old", 1, 2)), ActionCreate, "RolloutSurge", "")
 }
 
+func TestPlanRemovesFinishedPodsFirst(t *testing.T) {
+	i := planInstance(map[string]map[string]v1alpha2.Zone{"search": {"a": {Replicas: 1, MinServing: 1}}})
+	evicted := pod("s0", "search", "a", "new", 1, -1)
+	evicted.Status.Phase = corev1.PodFailed
+	expect(t, plan(i, evicted, pod("s1", "search", "a", "new", 2, 3)), ActionDelete, "RemoveFinished", "s0")
+}
+
 func TestPlanScalesDownNewestFirstAndKeepsTheFloor(t *testing.T) {
 	i := planInstance(map[string]map[string]v1alpha2.Zone{"search": {"a": {Replicas: 1, MinServing: 1}}})
 	expect(t, plan(i, pod("s1", "search", "a", "new", 1, 2), pod("s2", "search", "a", "new", 3, 4)), ActionDelete, "ScaleDown", "s2")

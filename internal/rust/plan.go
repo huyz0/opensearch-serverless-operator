@@ -179,6 +179,14 @@ func (g Group) pick(pods []*corev1.Pod, now time.Time, newest bool) *corev1.Pod 
 // have finished draining.
 func Plan(groups []Group, revision string, now time.Time) Action {
 	for _, g := range groups {
+		for _, pod := range g.Pods {
+			if pod.DeletionTimestamp == nil && (pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded) {
+				// An evicted or exited Pod serves nothing and is never restarted.
+				return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: pod, Reason: "RemoveFinished"}
+			}
+		}
+	}
+	for _, g := range groups {
 		if int32(len(g.live())) < g.Spec.Replicas {
 			return Action{Kind: ActionCreate, Role: g.Role, Zone: g.Zone, Reason: "BelowReplicas"}
 		}

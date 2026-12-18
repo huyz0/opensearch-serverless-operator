@@ -112,6 +112,12 @@ func TestValidate(t *testing.T) {
 		"membership in cluster settings": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"serverless.membership.poll_ms": {Raw: []byte(`500`)}}
 		}, "follows spec.membership"},
+		"cluster settings before they are applied": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"search.max_buckets": {Raw: []byte(`100`)}}
+		}, "not applied"},
+		"security before probes carry credentials": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.Security = &v1alpha2.Security{AdminSecretRef: v1alpha2.LocalReference{Name: "admin"}}
+		}, "security: not supported"},
 		"kubernetes membership": {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Membership = v1alpha2.MembershipKubernetes }, "not supported"},
 		"no CPU":                {func(i *v1alpha2.OpenSearchServerless) { delete(i.Spec.Search.Resources.Requests, corev1.ResourceCPU) }, "CPU request"},
 	}
@@ -205,6 +211,21 @@ func TestRevisionChangesWithNodeConfigOnly(t *testing.T) {
 	b.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"x.y": {Raw: []byte(`1`)}}
 	if Revision(b, "c1") != base {
 		t.Errorf("replicas or cluster settings changed the revision")
+	}
+	seconds := int64(30)
+	tolerate := func() *v1alpha2.OpenSearchServerless {
+		i := testInstance()
+		s := seconds
+		i.Spec.Search.Tolerations = []corev1.Toleration{{Key: "k", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &s}}
+		return i
+	}
+	if Revision(tolerate(), "c1") != Revision(tolerate(), "c1") {
+		t.Errorf("equal tolerations hash differently")
+	}
+	longer := tolerate()
+	*longer.Spec.Search.Tolerations[0].TolerationSeconds = 60
+	if Revision(longer, "c1") == Revision(tolerate(), "c1") {
+		t.Errorf("tolerationSeconds is not part of the revision")
 	}
 	c := testInstance()
 	c.Spec.NodeSettings["serverless.node.edge_threads"] = "5"
