@@ -231,8 +231,14 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   limits are node settings.
 - **Crashing Pods.** The node prints why it refuses a configuration and exits.
   The container's termination message falls back to the log tail, and while a
-  Pod at the current revision keeps restarting, `Progressing` names it with
-  its restart count, exit code and the node's last line (cut to 300 bytes).
+  Pod at the current revision is crash-looping (down now after a non-zero
+  exit), `Progressing` and `Ready` name it with its restart count and exit
+  code. They quote the last line only when it is one of the node's own
+  `opensearch-serverless node:` refusals, without control characters and cut
+  to 300 bytes; for OOMKilled and similar they give the reason instead. Status
+  is readable by more users than Pod logs, so a node refusal that echoes a
+  setting value would show it there; the node's refusals name keys, and a
+  secret-valued setting should stay that way.
 - **Membership.** With `kubernetes`, the operator creates a headless Service
   that publishes not-ready addresses and has a port named `transport`. It also
   creates a ServiceAccount with a Role to get, list and watch EndpointSlices

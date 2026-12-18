@@ -1,9 +1,7 @@
 package rust
 
 import (
-	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -246,42 +244,4 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 		return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: victim, Reason: "ScaleDown"}
 	}
 	return Action{Kind: ActionNone}
-}
-
-// crashMessageBytes bounds the node output a status message repeats.
-const crashMessageBytes = 300
-
-// crashing describes the first unready Pod at the revision whose node exited
-// with an error and restarted, with the last line it printed, or "" when
-// none did. A node that refuses its configuration exits at boot, and without
-// this the instance would only report that it waits for the Pod.
-func crashing(groups []Group, revision string) string {
-	for _, g := range groups {
-		for _, pod := range g.live() {
-			if pod.Labels[LabelRevision] != revision {
-				continue
-			}
-			if _, ready := readySince(pod); ready {
-				continue
-			}
-			for _, c := range pod.Status.ContainerStatuses {
-				last := c.LastTerminationState.Terminated
-				if c.RestartCount == 0 || last == nil || last.ExitCode == 0 {
-					continue
-				}
-				return fmt.Sprintf("Pod %s restarted %d times, last exit %d: %s", pod.Name, c.RestartCount, last.ExitCode, lastLine(last.Message))
-			}
-		}
-	}
-	return ""
-}
-
-// lastLine is the last non-empty line of out, cut to crashMessageBytes.
-func lastLine(out string) string {
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	line := strings.TrimSpace(lines[len(lines)-1])
-	if len(line) > crashMessageBytes {
-		line = strings.ToValidUTF8(line[:crashMessageBytes], "") + "..."
-	}
-	return line
 }

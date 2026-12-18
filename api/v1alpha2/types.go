@@ -117,11 +117,10 @@ type EdgeTLS struct {
 // +kubebuilder:validation:XValidation:rule="[has(self.tls) ? self.tls.port : 0, has(self.h2c) ? self.h2c.port : 0, has(self.grpc) ? self.grpc.port : 0].filter(p, p != 0).all(p, [has(self.tls) ? self.tls.port : 0, has(self.h2c) ? self.h2c.port : 0, has(self.grpc) ? self.grpc.port : 0].filter(q, q == p).size() == 1)",message="TCP edge ports must differ"
 // +kubebuilder:validation:XValidation:rule="!has(self.h3) || has(self.tls)",message="h3 needs tls for its certificate"
 //
-// The edge reserves its buffers from the node's request-body pool at start
-// and the node exits if they do not fit: with the default limits, gRPC and
-// h3 together need about 184 MiB, more than a 1Gi memory request gives the
-// pool. Request more memory or lower serverless.node.edge_max_streams and
-// serverless.node.edge_grpc_max_message.
+// The edge reserves its buffers from the node's request-body pool at start,
+// and the node exits if they do not fit. gRPC reserves about
+// edge_max_streams x edge_grpc_max_message x 4 on top of the stream buffers,
+// so size the memory request for it or lower those node settings.
 type Edge struct {
 	// +optional
 	TLS *EdgeTLS `json:"tls,omitempty"`
