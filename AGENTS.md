@@ -1,3 +1,7 @@
 # Operator development
 
-Start with `docs/implementation/README.md` and the task's linked design. Follow `skills/opensearch-operator-dev/SKILL.md` for implementation work. Identify affected contracts and verify behavior at the appropriate layer. Preserve existing user changes. Record commands, results and unverified assumptions in the handoff.
+The operator runs the Rust `oss-node`: `api/v1alpha2` is the API,
+`internal/rust` the controller, `cmd/oss-operator` the manager and
+`cmd/rust-drain` the node image's lifecycle helper. Read
+[Rust-only operator](docs/design/rust-only.md) before changing behaviour and
+follow `skills/opensearch-operator-dev/SKILL.md`.

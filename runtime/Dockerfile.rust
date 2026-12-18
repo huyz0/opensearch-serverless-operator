@@ -6,6 +6,7 @@ FROM ${GO_BASE} AS drain
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/rust-drain ./cmd/rust-drain
+COPY internal/rust/lifecycle ./internal/rust/lifecycle
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -mod=readonly -trimpath -o /oss-rust-drain ./cmd/rust-drain
 
 FROM ${RUST_BASE}

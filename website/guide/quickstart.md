@@ -1,85 +1,37 @@
-# Secure Java Kind quickstart
+# Install and run an instance
 
-For a new isolated Rust development instance, use the [Rust guide](../docs/implementation/rust-runtime.md). This procedure qualifies the existing secure Java path.
+You need a cluster whose nodes carry `topology.kubernetes.io/zone` labels, an
+`oss-node` image (see [Node image](../runtime/README.md)), an operator image
+built from the repository `Dockerfile`, and an S3-compatible bucket.
 
-Deploy one search Pod and one index Pod, write over HTTPS to the indexing
-Service, and retrieve the document through the search Service.
+1. Install the CRD and the operator into `oss-system`:
 
-## Gather the inputs
+    ```sh
+    kubectl apply -f config/generated-v1alpha2/
+    kubectl apply -k config/rust
+    kubectl -n oss-system set image deploy/oss-operator operator=<registry>/oss-operator@sha256:...
+    ```
 
-- A disposable Kind cluster with a working `kubectl` context and a real
-  `topology.kubernetes.io/zone` label on the eligible node or nodes.
-- A manager image and Java runtime image available to the cluster. Use the
-  approved Java digest with the Basic Auth bundle. Use Python 3, Docker,
-  and the build prerequisites if preparing your own images.
-- An exclusive, pre-created S3-compatible test bucket reachable from the
-  Pods, its credentials, a CA and a way to issue a leaf, and an in-cluster
-  client with `curl`.
+2. Create the store credentials as an immutable Secret:
 
-[Build and import the manager](../config/operator-dev/README.md#install-the-development-operator) ·
-[Build the Java runtime with Basic Auth](../runtime/README.md#java-entrypoint)
+    ```sh
+    kubectl -n oss-system create secret generic s3 \
+      --from-literal=access-key-id=... --from-literal=secret-access-key=...
+    kubectl -n oss-system patch secret s3 -p '{"immutable":true}'
+    ```
 
-## Install the manager and configure the instance
+3. Edit [the example instance](../config/rust/instance.example.yaml) for your
+   image, bucket and zones, then apply it.
 
-Run repository commands from the checkout root. In the [secure install
-procedure](../config/operator-dev-secure/README.md),
-follow **Install the manager** for the local overlay or **Package a
-versioned development install** for the digest-pinned package. Confirm that
-the manager Deployment is available in `operator-development` before
-continuing.
+4. Wait for `Ready`:
 
-Open the [secure instance manifest](../config/operator-dev-secure/instance.example.yaml)
-and use the copy button to save it as `catalog.yaml`. Set the Java image,
-bucket, region, and actual zone for both role pools. Add `endpoint` and
-`pathStyleAccess` to the repository
-ConfigMap when required by your object store.
+    ```sh
+    kubectl -n oss-system get oss demo -w
+    ```
 
-Follow the [credential and certificate procedure](../config/operator-dev-secure/README.md#supply-the-repository-credentials-and-certificate).
-Create the immutable `runtime-s3` Secret with the S3 keystore and matching
-bootstrap password. Dry-run and apply the instance to obtain its UID,
-then use the UID to calculate the Pod DNS suffix for the HTTPS certificate.
-Include SANs for both stable Service hostnames if the client connects to
-them directly. Create the immutable `http-leaf` and `http-roots` Secrets
-before waiting for the Pods.
+5. Write through the ingest Service and search through the search Service:
 
-```sh
-kubectl apply --dry-run=server -f catalog.yaml
-kubectl apply -f catalog.yaml
-# Complete certificate issuance and Secret creation here.
-kubectl -n operator-development wait --for=condition=Available \
-  opensearchserverless/catalog --timeout=5m
-kubectl -n operator-development get svc catalog-index catalog-search
-```
-
-If the wait expires, start with [instance and endpoint diagnosis](operations.md#read-the-instance-and-operation).
-`Available` is a Kubernetes endpoint observation. Exercise both client
-paths before considering the quickstart complete.
-
-## Write and search
-
-Run these commands from an authorized client that can reach both Services.
-For direct in-cluster access, use `https://catalog-index.operator-development.svc.<cluster-domain>:9200`
-and `https://catalog-search.operator-development.svc.<cluster-domain>:9200`
-with matching certificate SANs. Set `INDEX_URL` and `SEARCH_URL` to the two base
-URLs, `OS_CA` to the trusted CA PEM file, `OS_USER` to the authorized
-username, and `SMOKE_INDEX` to an unused test index name. `curl --user`
-with only a username prompts for the password.
-
-```sh
-curl --fail-with-body --cacert "$OS_CA" --user "$OS_USER" \
-  -H 'Content-Type: application/json' -X PUT "$INDEX_URL/$SMOKE_INDEX" \
-  --data-binary '{"settings":{"number_of_shards":1}}'
-curl --fail-with-body --cacert "$OS_CA" --user "$OS_USER" \
-  -H 'Content-Type: application/json' -X PUT \
-  "$INDEX_URL/$SMOKE_INDEX/_doc/probe?refresh=true" \
-  --data-binary '{"message":"operator routing check"}'
-curl --fail-with-body --cacert "$OS_CA" --user "$OS_USER" \
-  "$SEARCH_URL/$SMOKE_INDEX/_search?q=_id:probe"
-```
-
-Confirm the write response has a successful shard and the search response
-contains `probe` with the expected message. An anonymous request to the
-same protected endpoint should return HTTP 401.
-
-[Configure capacity](configure.md) ·
-[Full first-instance guide](../docs/implementation/first-instance.md)
+    ```sh
+    curl -XPUT http://demo-ingest.oss-system.svc:9200/docs/_doc/1 -H 'content-type: application/json' -d '{"a":"hello"}'
+    curl 'http://demo-search.oss-system.svc:9200/docs/_search?q=a:hello'
+    ```

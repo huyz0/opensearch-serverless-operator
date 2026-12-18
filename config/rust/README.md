@@ -3,7 +3,7 @@
 Installs `cmd/oss-operator` into `oss-system`, watching that namespace only.
 
 ```bash
-kubectl apply -f config/generated-v1alpha2/   # the CRD; not alongside generated-dev
+kubectl apply -f config/generated-v1alpha2/   # the CRD
 kubectl apply -k config/rust
 kubectl apply -f config/rust/instance.example.yaml
 ```

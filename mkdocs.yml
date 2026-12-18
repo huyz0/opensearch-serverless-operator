@@ -1,5 +1,5 @@
 site_name: OpenSearch Serverless Operator
-site_description: Deploy and operate the Java OpenSearch Serverless runtime on Kubernetes.
+site_description: Deploy and operate the Rust OpenSearch Serverless node on Kubernetes.
 site_url: https://huyz0.github.io/opensearch-serverless-operator/
 repo_url: https://github.com/huyz0/opensearch-serverless-operator
 repo_name: huyz0/opensearch-serverless-operator
@@ -71,16 +71,11 @@ nav:
   - Features: features.md
   - Architecture: architecture.md
   - User guide:
-      - Secure Kind quickstart: guide/quickstart.md
+      - Install and run an instance: guide/quickstart.md
       - Configure an instance: guide/configure.md
-      - Promote and roll back: guide/rollouts.md
-      - Diagnose and recover: guide/operations.md
+      - Diagnose: guide/operations.md
   - Support: support.md
   - Reference:
       - Rust-only operator: docs/design/rust-only.md
-      - Design: docs/design/README.md
-      - Implementation plan: docs/implementation/README.md
-      - Research: docs/research/README.md
-      - Development install: config/operator-dev/README.md
-      - Secure development install: config/operator-dev-secure/README.md
-      - Java runtime: runtime/README.md
+      - Install: config/rust/README.md
+      - Node image: runtime/README.md
