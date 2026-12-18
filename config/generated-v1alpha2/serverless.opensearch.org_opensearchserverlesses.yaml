@@ -965,6 +965,15 @@ spec:
                 - ready
                 - updated
                 type: object
+              membership:
+                description: |-
+                  Membership is the provider persisted in cluster settings, set once the
+                  kubernetes provider's settings landed. Pods booted before that run the
+                  s3-lease provider, so it is part of the revision: they roll once.
+                enum:
+                - s3-lease
+                - kubernetes
+                type: string
               observedGeneration:
                 format: int64
                 type: integer

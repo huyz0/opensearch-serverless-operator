@@ -406,6 +406,12 @@ type OpenSearchServerlessStatus struct {
 	Search *PoolStatus `json:"search,omitempty"`
 	// +optional
 	ClusterSettings *ClusterSettingsStatus `json:"clusterSettings,omitempty"`
+	// Membership is the provider persisted in cluster settings, set once the
+	// kubernetes provider's settings landed. Pods booted before that run the
+	// s3-lease provider, so it is part of the revision: they roll once.
+	// +optional
+	// +kubebuilder:validation:Enum=s3-lease;kubernetes
+	Membership string `json:"membership,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type

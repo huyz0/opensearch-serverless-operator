@@ -205,6 +205,11 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 	}
 
 	nonRoot, escalate, readOnly, mountToken := true, false, true, false
+	account := ""
+	if spec.Membership == v1alpha2.MembershipKubernetes {
+		// The provider reads EndpointSlices with the Pod's token.
+		account, mountToken = NodeAccountName(instance), true
+	}
 	grace, user := drainGrace, uid
 	affinity := &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
 		NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{
@@ -218,6 +223,7 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 			Affinity:                      affinity,
 			NodeSelector:                  pool.NodeSelector,
 			Tolerations:                   pool.Tolerations,
+			ServiceAccountName:            account,
 			AutomountServiceAccountToken:  &mountToken,
 			Volumes:                       volumes,
 			Containers: []corev1.Container{{

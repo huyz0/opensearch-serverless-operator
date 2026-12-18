@@ -78,9 +78,6 @@ func Validate(instance *v1alpha2.OpenSearchServerless) error {
 	if !instanceName.MatchString(instance.Name) {
 		return fmt.Errorf("metadata.name: %q must be a DNS label of at most 42 characters, starting with a letter, so the Service, ConfigMap and label names built from it stay valid", instance.Name)
 	}
-	if spec.Membership == v1alpha2.MembershipKubernetes {
-		return fmt.Errorf("membership: kubernetes is not supported by this operator version yet")
-	}
 	if len(spec.Plugins) > 0 {
 		return fmt.Errorf("plugins: not supported by this operator version yet")
 	}
@@ -293,6 +290,9 @@ func Revision(instance *v1alpha2.OpenSearchServerless, credentialsUID string) st
 	}
 	spec := &instance.Spec
 	write("v1", spec.Image, credentialsUID, spec.Membership)
+	if spec.Membership == v1alpha2.MembershipKubernetes && instance.Status.Membership == spec.Membership {
+		write("membership-persisted")
+	}
 	for _, role := range spec.Roles() {
 		pool := spec.Pool(role)
 		write("pool", role, NodeConfig(instance, role), jsonOf(pool.Resources), jsonOf(pool.NodeSelector), jsonOf(pool.Tolerations))
