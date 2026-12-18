@@ -179,9 +179,11 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 		instance.Status.ClusterSettings = &v1alpha2.ClusterSettingsStatus{Generation: applied.Generation, Hash: applied.Hash, Keys: kept}
 		return progressRequeue, nil
 	}
-	if pending := sortedKeys(union); strings.Join(pending, "\x00") != strings.Join(applied.Keys, "\x00") {
+	// The hash is cleared too: until this PUT is known to have landed, what
+	// the cluster holds is unknown, so a spec reverted meanwhile is sent again.
+	if pending := sortedKeys(union); applied.Hash != "" || strings.Join(pending, "\x00") != strings.Join(applied.Keys, "\x00") {
 		previous := instance.Status.ClusterSettings
-		instance.Status.ClusterSettings = &v1alpha2.ClusterSettingsStatus{Generation: applied.Generation, Hash: applied.Hash, Keys: pending}
+		instance.Status.ClusterSettings = &v1alpha2.ClusterSettingsStatus{Generation: applied.Generation, Keys: pending}
 		if err := r.Status().Update(ctx, instance); err != nil {
 			instance.Status.ClusterSettings = previous
 			return 0, err

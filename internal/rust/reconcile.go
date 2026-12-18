@@ -71,6 +71,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if instance.DeletionTimestamp != nil {
+		delete(r.settingsFailedAt, instance.UID)
 		// Owner references remove every object; the bucket is never touched.
 		return ctrl.Result{}, nil
 	}

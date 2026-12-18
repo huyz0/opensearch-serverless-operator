@@ -115,6 +115,9 @@ func TestValidate(t *testing.T) {
 		"cluster settings": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"search.max_buckets": {Raw: []byte(`100`)}}
 		}, ""},
+		"cluster setting given as an object": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"cluster.routing": {Raw: []byte(` {"allocation":{"enable":"none"}}`)}}
+		}, "is an object"},
 		"security before probes carry credentials": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.Security = &v1alpha2.Security{AdminSecretRef: v1alpha2.LocalReference{Name: "admin"}}
 		}, "security: not supported"},

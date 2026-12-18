@@ -497,3 +497,24 @@ func TestReconcileResetsDroppedKeysFirstWhenOwnedKeysWouldOverflow(t *testing.T)
 		t.Fatalf("owns %d keys starting %v", len(got.Keys), got.Keys[:1])
 	}
 }
+
+// A PUT whose outcome is unknown (a timeout after the node wrote it) leaves
+// the cluster possibly at the new value, so reverting the spec sends again.
+func TestReconcileResendsARevertedSpecAfterAnUnknownOutcome(t *testing.T) {
+	k := readyWithSettings(t, map[string]string{"k.k": `1`})
+	k.edit(func(i *v1alpha2.OpenSearchServerless) {
+		i.Spec.ClusterSettings["k.k"] = apiextensionsv1.JSON{Raw: []byte(`2`)}
+	})
+	k.settings.fail = errors.New("timeout")
+	k.reconcile()
+	k.settings.fail = nil
+	k.edit(func(i *v1alpha2.OpenSearchServerless) {
+		i.Spec.ClusterSettings["k.k"] = apiextensionsv1.JSON{Raw: []byte(`1`)}
+	})
+	k.now = k.now.Add(31 * time.Second)
+	sent := len(k.settings.bodies)
+	k.reconcile()
+	if len(k.settings.bodies) != sent+1 || k.lastBody() != `{"persistent":{"k.k":1}}` {
+		t.Fatalf("after reverting sent %d: %s", len(k.settings.bodies)-sent, k.lastBody())
+	}
+}
