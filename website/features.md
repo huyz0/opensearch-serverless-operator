@@ -1,46 +1,35 @@
 # Features
 
-Start with the [support matrix](support.md) to see which combinations have
-been exercised and which still need qualification.
+## Pools and zones
 
-## Placement and capacity
+`spec.ingest` and `spec.search` are pools. Each lists its zones by the exact
+`topology.kubernetes.io/zone` value, with `replicas` and `minServing`. The
+operator keeps a disruption budget per zone at `minServing` and never removes
+a Pod that would leave a zone below it. Ingest Pods roll before search Pods,
+and a group finishes draining before the next one starts.
 
-| Capability | How it works |
-| --- | --- |
-| Direct Pod management | The operator records the identity of the Pod it intends to create or replace and waits for the applicable guard before acting. Kubernetes schedules each Pod. |
-| Per-zone capacity | Set `replicas`, `minServing`, and `warmSpare` independently for each search and ingest pool and zone. |
-| Dedicated placement | A role capacity profile supplies labels, a taint, and a measured resource envelope. The operator can require separate hosts. |
-| Warm search | Strict warm-up checks use process-local evidence. A Pod being Ready at the Kubernetes endpoint layer is a separate observation. |
-| Disruption and recovery | The operator checks serving floors and PDBs for guarded actions and records operation progress so it can recover after restart. |
+## Configuration
 
-[Configure placement](guide/configure.md#size-and-place-each-role) ·
-[Availability design](docs/design/placement-and-recovery.md)
+- `nodeSettings` (instance and pool) and `secretSettings` render into the
+  node's `opensearch.yml`. Keys the operator sets itself are refused, as are
+  cluster and index keys and unknown `serverless.node.*` keys.
+- `clusterSettings` are persisted with `PUT _cluster/settings`. They never
+  roll Pods; removing a key resets it.
+- `files` mounts Secrets and ConfigMaps under `/etc/oss-files/<name>`.
+- Any change to the node's file, image or pinned Secrets makes a new
+  revision and replaces Pods one at a time.
 
-## Traffic and rollout
+## Node features
 
-- Stable role Services give clients independent search and index destinations.
-- Blue/green stages a compatible candidate with preview Services. Explicit
-  operations promote or roll back the serving fleet. The development profile
-  can retain a previous fleet for rollback.
-- The weighted Envoy path uses per-fleet backend Services and evidence from
-  the live proxy cohort before advancing a step.
+| Feature | Spec | Notes |
+|---|---|---|
+| Security plugin | `security.adminSecretRef` | Immutable Secret with `username`, `password`, `password-hash` (bcrypt) |
+| HTTPS, h2c, gRPC, HTTP/3 | `edge` | gRPC uses TLS when `tls` is set; size memory for the edge's buffers |
+| Kubernetes membership | `membership: kubernetes` | Needs the node's `kubernetes` feature; Pods roll once after the first boot |
+| Native plugins | `plugins`, `pluginPolicy` | Files copied from digest-pinned images; the node checks each library |
 
-[Promote and roll back](guide/rollouts.md) ·
-[Traffic flow](architecture.md#traffic-paths)
+## Store
 
-## Runtime, TLS, and storage
-
-- Startup options include per-role JVM sizing, settings, and supported
-  sidecars. An explicit operation applies qualified live cluster settings.
-- The platform supplies an exclusive remote-store bucket. A repository
-  reference describes its endpoint and region. Java owns leases, shard
-  ownership, and durable data.
-- The secure development profile uses verified HTTPS and startup Basic Auth.
-  The project has also exercised bounded certificate rotation and Basic Auth
-  account changes. General authorization policy reload has its own support
-  boundary.
-- The OCI installer stages digest-pinned plugin bundles before a JVM starts.
-  Qualification depends on the exact Java image, plugin artifact, and role.
-
-[Configure the runtime and storage](guide/configure.md) ·
-[Support and evidence](support.md)
+One existing S3-compatible bucket with an immutable credentials Secret. The
+node addresses the bucket by path. Deleting an instance never touches the
+bucket.

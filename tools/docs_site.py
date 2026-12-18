@@ -24,7 +24,7 @@ def example_page(path):
     source = PurePosixPath(path)
     if (
         source.parts[:1] == ("config",)
-        and source.parts[1:2] != ("generated-dev",)
+        and source.parts[1:2] != ("generated-v1alpha2",)
         and source.suffix in EXAMPLE_LANGUAGES
     ):
         return f"examples/{path}.md"

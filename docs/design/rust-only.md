@@ -335,7 +335,13 @@ back as a Rust-shaped feature when a measurement shows it is needed.
 6. Delete v1alpha1, the Java controller, `internal/java`, `internal/rollout`,
    `internal/security`, `internal/tlsconfig`, `internal/plugins` (Java
    packaging), `java/`, the Java runtime images and tools, and the Java docs.
-   Update the site.
+   Update the site. Done: the module now holds `api/v1alpha2`,
+   `internal/rust`, `cmd/oss-operator`, `cmd/rust-drain`, `config/rust`, the
+   generated CRD, the node image definition and the PR footer tool; the other
+   packages, the Java design, plan and research docs, the Java runtime and
+   the release tooling are gone (they remain in git history). Kept from the
+   Java era only what the Rust path uses; `pkg/podlifecycle` went too, since
+   nothing here imports it.
 7. A CI smoke that boots the operator and a Rust instance on kind or k3s with
    RustFS, against the current `oss-node`.
 

@@ -1,41 +1,36 @@
 # OpenSearch Serverless Operator
 
-Run the Java OpenSearch Serverless runtime on Kubernetes with separate search
-and indexing fleets, per-zone capacity, and a shared remote store.
+Run the Rust `oss-node` on Kubernetes: stateless ingest and search pools in
+each availability zone over one S3-compatible bucket, rolled one drained Pod
+at a time.
 
-[Start the secure Kind quickstart](guide/quickstart.md){ .md-button .md-button--primary }
-[Explore the architecture](architecture.md){ .md-button }
+[Install and run an instance](guide/quickstart.md){ .md-button .md-button--primary }
+[How it works](architecture.md){ .md-button }
 
 ## What the operator does
 
-The operator reconciles individual Pods, role Services, disruption budgets,
-and fleet operations. Declare how many search and index Pods should run in
-each zone, then give clients a stable endpoint for each role. The Java
-runtime manages shard ownership and stores durable data in a platform-supplied
-S3-compatible bucket.
+You declare an `OpenSearchServerless` instance: the node image by digest, the
+bucket, and how many ingest and search Pods each zone runs. The operator
+renders each pool's `opensearch.yml`, creates the Pods, Services and
+disruption budgets, rolls Pods when the configuration changes, and persists
+`clusterSettings` through the node's settings API. Nodes own no data; the
+bucket is the only durable store.
 
 <div class="grid cards" markdown>
 
--   **Plan capacity per zone**
+-   **Pools per zone**
 
-    Set separate search and indexing targets, serving floors, and warm spares.
-    [Placement and other features](features.md#placement-and-capacity)
+    Separate ingest and search pools, each zone with its replica count and
+    serving floor. [Features](features.md#pools-and-zones)
 
--   **Change which fleet serves traffic**
+-   **Node features**
 
-    Stage a compatible candidate and promote or roll back using a named
-    operation. [Fleet changes](guide/rollouts.md)
+    The security plugin, TLS, h2c, gRPC and HTTP/3 listeners, Kubernetes
+    membership and native plugins. [Configure an instance](guide/configure.md)
 
--   **Find the reason for a hold**
+-   **Status that says why**
 
-    Read the instance, operation, and endpoint observations before retrying
-    a change. [Diagnose and recover](guide/operations.md)
+    Conditions name the step a rollout waits on and quote a crashing node's
+    refusal. [Diagnose](guide/operations.md)
 
 </div>
-
-## Where to start
-
-The secure development profile has been exercised locally in Kind with HTTPS
-and Basic Auth. Start there to verify an authenticated index write and search.
-Check the [support matrix](support.md) before choosing a provider, runtime,
-plugin, or rollout mode.

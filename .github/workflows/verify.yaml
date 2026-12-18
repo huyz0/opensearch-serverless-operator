@@ -18,41 +18,23 @@ jobs:
           cache: false
       - name: Check formatting
         run: |
-          unformatted=$(gofmt -l $(find api pkg internal cmd -name '*.go'))
+          unformatted=$(gofmt -l $(find api internal cmd -name '*.go'))
           if [ -n "$unformatted" ]; then
             printf '%s\n' "$unformatted"
             exit 1
           fi
       - name: Verify generated CRDs and API deep copies
         run: |
-          go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.17.3 object crd paths=./api/v1alpha1 output:crd:artifacts:config=config/generated-dev
           go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.17.3 object crd paths=./api/v1alpha2 output:crd:artifacts:config=config/generated-v1alpha2
-          git diff --exit-code -- api/v1alpha1/zz_generated.deepcopy.go config/generated-dev api/v1alpha2/zz_generated.deepcopy.go config/generated-v1alpha2
-      - name: Verify Pod lifecycle package dependencies
-        run: |
-          module=$(go list -m)
-          dependencies=$(go list -mod=readonly -deps ./pkg/podlifecycle/...)
-          while IFS= read -r dependency; do
-            case "$dependency" in
-              "$module"/api|"$module"/api/*|"$module"/cmd|"$module"/cmd/*|"$module"/internal|"$module"/internal/*)
-                printf 'The Pod lifecycle package depends on operator-specific code: %s\n' "$dependency"
-                exit 1
-                ;;
-            esac
-          done <<< "$dependencies"
+          git diff --exit-code -- api/v1alpha2/zz_generated.deepcopy.go config/generated-v1alpha2
       - name: Vet
         run: go vet ./...
       - name: Unit and race tests
-        run: go test -race ./api/... ./pkg/... ./internal/... ./cmd/...
-      - name: Plan and preview verification
-        run: |
-          python tools/verify_plan.py
-          python tools/test_verify_plan.py
-          python tools/test_preview_operator_change.py
-          python tools/test_diagnose_operator.py
-          python tools/test_strip_pr_footer.py
+        run: go test -race ./api/... ./internal/... ./cmd/...
+      - name: PR footer tool
+        run: python tools/test_strip_pr_footer.py
 
-  development-release:
+  envtest:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -60,17 +42,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Check release tooling
-        run: |
-          kubectl version --client
-          openssl version
-          python3 --version
-      - name: Verify signed packages and rollout observations
-        run: |
-          python3 tools/test_package_development_release.py
-          python3 tools/test_observe_development_release.py
-          python3 tools/test_release_sbom.py
-      - name: Exercise admission, controllers, and releases on isolated API servers
+      - name: Exercise admission and the controller on an isolated API server
         run: |
           test_assets="$RUNNER_TEMP/release-envtest"
           mkdir -p "$test_assets"
@@ -83,4 +55,4 @@ jobs:
           tar -xzf "$archive" -C "$test_assets"
           export KUBEBUILDER_ASSETS="$test_assets/controller-tools/envtest"
           export PATH="$KUBEBUILDER_ASSETS:$PATH"
-          go test -mod=readonly -count=1 -tags envtest ./api/v1alpha2 ./internal/rust ./internal/controller ./internal/tlsconfig ./internal/workload ./pkg/podlifecycle/kubernetes ./tools/releasecheck ./cmd/rollout-evidence-publisher
+          go test -mod=readonly -count=1 -tags envtest ./api/v1alpha2 ./internal/rust

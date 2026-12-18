@@ -4,13 +4,7 @@
 !api/
 !api/**
 !cmd/
-!cmd/operator/
-!cmd/operator/**
-!cmd/rollout-proxy-observer/
-!cmd/rollout-proxy-observer/**
-!cmd/rollout-evidence-publisher/
-!cmd/rollout-evidence-publisher/**
+!cmd/oss-operator/
+!cmd/oss-operator/**
 !internal/
 !internal/**
-!pkg/
-!pkg/**
