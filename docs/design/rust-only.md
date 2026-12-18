@@ -169,7 +169,12 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   left alone. With the security plugin on, the call uses the admin
   credentials from `security.adminSecretRef`. When the call fails, the
   instance reports `ClusterSettingsApplied=False` with the reason, and the
-  operator retries with backoff. Pods keep serving.
+  operator retries every 30 s. Pods keep serving, and `Ready` reflects the
+  Pods only. The operator sends one PUT per generation and never polls, so a
+  change made through the API directly stays until the spec changes again:
+  each PUT is a cluster-state write to the store. The node accepts unknown
+  keys and does not check every value at PUT time, so a typo is persisted as
+  written.
 - **Instance prefix.** The store base is `<instance-uid>/`, so two instances
   can share a bucket without sharing state.
 - **Zones.** Each zone in a pool is a group with its own replicas and

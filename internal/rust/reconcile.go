@@ -31,6 +31,8 @@ const (
 // Reconciler runs v1alpha2 instances.
 type Reconciler struct {
 	client.Client
+	// Settings persists spec.clusterSettings; SetupWithManager defaults it.
+	Settings SettingsClient
 	// Direct reads around the cache: Secrets, so the operator needs get on
 	// Secrets and never list or watch, and the Pods a pass plans from, so a
 	// Pod it created a moment ago is never missing from the plan.
@@ -46,6 +48,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.Direct == nil {
 		r.Direct = mgr.GetAPIReader()
+	}
+	if r.Settings == nil {
+		r.Settings = HTTPSettings{}
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha2.OpenSearchServerless{}).
@@ -117,6 +122,7 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	settingsAfter := r.applyClusterSettings(ctx, instance, pods)
 	now := r.Now()
 	groups := Groups(instance, pods)
 	action := Plan(groups, revision, now)
@@ -144,6 +150,9 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		return ctrl.Result{RequeueAfter: progressRequeue}, nil
 	case ActionWait:
 		return ctrl.Result{RequeueAfter: progressRequeue}, nil
+	}
+	if settingsAfter > 0 {
+		return ctrl.Result{RequeueAfter: settingsAfter}, nil
 	}
 	return ctrl.Result{RequeueAfter: steadyRequeue}, nil
 }

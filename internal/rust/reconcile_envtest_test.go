@@ -19,15 +19,30 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
+	"errors"
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 )
 
+// fakeSettings records each PUT _cluster/settings and fails while fail is set.
+type fakeSettings struct {
+	urls, bodies []string
+	fail         error
+}
+
+func (f *fakeSettings) PutClusterSettings(_ context.Context, url string, body []byte) error {
+	f.urls = append(f.urls, url)
+	f.bodies = append(f.bodies, string(body))
+	return f.fail
+}
+
 type cluster struct {
-	t   *testing.T
-	c   client.Client
-	r   *Reconciler
-	now time.Time
-	key client.ObjectKey
+	settings *fakeSettings
+	t        *testing.T
+	c        client.Client
+	r        *Reconciler
+	now      time.Time
+	key      client.ObjectKey
 }
 
 func newCluster(t *testing.T) *cluster {
@@ -50,7 +65,8 @@ func newCluster(t *testing.T) *cluster {
 		t.Fatal(err)
 	}
 	k := &cluster{t: t, c: c, now: time.Now()}
-	k.r = &Reconciler{Client: c, Direct: c, Now: func() time.Time { return k.now }}
+	k.settings = &fakeSettings{}
+	k.r = &Reconciler{Client: c, Direct: c, Settings: k.settings, Now: func() time.Time { return k.now }}
 	immutable := true
 	if err := c.Create(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3", Namespace: "default"}, Immutable: &immutable,
 		Data: map[string][]byte{"access-key-id": []byte("a"), "secret-access-key": []byte("b")}}); err != nil {
@@ -285,5 +301,57 @@ func TestReconcileRefusesAConfigMapItDidNotRender(t *testing.T) {
 	}
 	if _, err := k.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: k.key}); err == nil || !strings.Contains(err.Error(), "not this instance's rendered file") {
 		t.Fatalf("foreign ConfigMap accepted: %v", err)
+	}
+}
+
+func TestReconcilePersistsClusterSettingsOncePerGeneration(t *testing.T) {
+	k := newCluster(t)
+	i := smallInstance()
+	i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"search.max_buckets": {Raw: []byte(`20000`)}, "a.b": {Raw: []byte(`"x"`)}}
+	k.create(i)
+	for step := 0; step < 4; step++ {
+		k.reconcile()
+	}
+	if len(k.settings.bodies) != 0 {
+		t.Fatalf("applied before an ingest Pod was ready: %v", k.settings.bodies)
+	}
+	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionClusterSettings); c == nil || c.Reason != "WaitingForIngest" {
+		t.Fatalf("condition %+v", c)
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.settings.fail = errors.New("connection refused")
+	k.reconcile()
+	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionClusterSettings); c == nil || c.Reason != "ApplyFailed" {
+		t.Fatalf("condition after a failure %+v", c)
+	}
+	k.settings.fail = nil
+	k.reconcile()
+	k.reconcile()
+	if len(k.settings.bodies) != 2 {
+		t.Fatalf("%d PUTs, want the failed one and one success", len(k.settings.bodies))
+	}
+	if want := `{"persistent":{"a.b":"x","search.max_buckets":20000}}`; k.settings.bodies[1] != want || k.settings.urls[1] != "http://demo-ingest.default.svc:9200" {
+		t.Fatalf("sent %s to %s", k.settings.bodies[1], k.settings.urls[1])
+	}
+	got := k.instance()
+	if got.Status.ClusterSettings == nil || got.Status.ClusterSettings.Generation != got.Generation || strings.Join(got.Status.ClusterSettings.Keys, ",") != "a.b,search.max_buckets" {
+		t.Fatalf("status %+v", got.Status.ClusterSettings)
+	}
+	revision := got.Status.Revision
+
+	got.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"search.max_buckets": {Raw: []byte(`30000`)}}
+	if err := k.c.Update(context.Background(), got); err != nil {
+		t.Fatal(err)
+	}
+	k.reconcile()
+	if want := `{"persistent":{"a.b":null,"search.max_buckets":30000}}`; k.settings.bodies[len(k.settings.bodies)-1] != want {
+		t.Fatalf("sent %s, want %s", k.settings.bodies[len(k.settings.bodies)-1], want)
+	}
+	after := k.instance()
+	if strings.Join(after.Status.ClusterSettings.Keys, ",") != "search.max_buckets" {
+		t.Fatalf("owned keys %v", after.Status.ClusterSettings.Keys)
+	}
+	if after.Status.Revision != revision {
+		t.Fatal("a cluster settings change rolled the Pods")
 	}
 }

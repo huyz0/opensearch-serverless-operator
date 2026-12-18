@@ -90,9 +90,6 @@ func Validate(instance *v1alpha2.OpenSearchServerless) error {
 			return fmt.Errorf("clusterSettings: %s follows spec.membership and cannot be set", key)
 		}
 	}
-	if len(spec.ClusterSettings) > 0 {
-		return fmt.Errorf("clusterSettings: not applied by this operator version yet")
-	}
 	for _, role := range spec.Roles() {
 		pool := spec.Pool(role)
 		cpu := pool.Resources.Requests[corev1.ResourceCPU]

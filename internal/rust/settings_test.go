@@ -1,0 +1,51 @@
+package rust
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
+	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
+)
+
+func TestClusterSettingsBodySetsSpecKeysAndResetsDroppedOnes(t *testing.T) {
+	spec := &v1alpha2.OpenSearchServerlessSpec{ClusterSettings: map[string]apiextensionsv1.JSON{
+		"search.max_buckets": {Raw: []byte(`20000`)}, "a.list": {Raw: []byte(`["x","y"]`)},
+	}}
+	body, keys := clusterSettingsBody(spec, []string{"search.max_buckets", "old.key"})
+	want := `{"persistent":{"a.list":["x","y"],"old.key":null,"search.max_buckets":20000}}`
+	if string(body) != want {
+		t.Fatalf("body %s, want %s", body, want)
+	}
+	if strings.Join(keys, ",") != "a.list,search.max_buckets" {
+		t.Fatalf("owned keys %v", keys)
+	}
+}
+
+func TestHTTPSettingsSendsAPutAndReportsRefusals(t *testing.T) {
+	var got string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = r.Method + " " + r.URL.Path + " " + r.Header.Get("Content-Type") + " " + string(b)
+		if strings.Contains(string(b), "bad") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"unknown setting [bad]"}`))
+		}
+	}))
+	defer server.Close()
+	if err := (HTTPSettings{}).PutClusterSettings(context.Background(), server.URL, []byte(`{"persistent":{}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got != `PUT /_cluster/settings application/json {"persistent":{}}` {
+		t.Fatalf("sent %q", got)
+	}
+	err := (HTTPSettings{}).PutClusterSettings(context.Background(), server.URL, []byte(`{"persistent":{"bad":1}}`))
+	if err == nil || !strings.Contains(err.Error(), "400") || !strings.Contains(err.Error(), "unknown setting [bad]") {
+		t.Fatalf("refusal: %v", err)
+	}
+}
