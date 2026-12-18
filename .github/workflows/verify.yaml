@@ -18,7 +18,7 @@ jobs:
           cache: false
       - name: Check formatting
         run: |
-          unformatted=$(gofmt -l $(find api internal cmd -name '*.go'))
+          unformatted=$(gofmt -l $(find api internal cmd test -name '*.go'))
           if [ -n "$unformatted" ]; then
             printf '%s\n' "$unformatted"
             exit 1
@@ -28,7 +28,10 @@ jobs:
           go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.17.3 object crd paths=./api/v1alpha2 output:crd:artifacts:config=config/generated-v1alpha2
           git diff --exit-code -- api/v1alpha2/zz_generated.deepcopy.go config/generated-v1alpha2
       - name: Vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          go vet -tags envtest ./...
+          go vet -tags e2e ./test/e2e
       - name: Unit and race tests
         run: go test -race ./api/... ./internal/... ./cmd/...
       - name: PR footer tool
