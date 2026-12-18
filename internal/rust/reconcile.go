@@ -3,9 +3,9 @@ package rust
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -37,6 +37,10 @@ type Reconciler struct {
 	// settingsFailedAt holds back the next PUT after a failure. One worker
 	// reconciles, so it needs no lock.
 	settingsFailedAt map[types.UID]time.Time
+	// adminChecked is, per instance, the admin Secret UID whose password was
+	// checked against its hash. The Secret is immutable, so one bcrypt
+	// comparison per UID is enough.
+	adminChecked map[types.UID]types.UID
 	// Direct reads around the cache: Secrets, so the operator needs get on
 	// Secrets and never list or watch, and the Pods a pass plans from, so a
 	// Pod it created a moment ago is never missing from the plan.
@@ -73,6 +77,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 	}
 	if instance.DeletionTimestamp != nil {
 		delete(r.settingsFailedAt, instance.UID)
+		delete(r.adminChecked, instance.UID)
 		// Owner references remove every object; the bucket is never touched.
 		return ctrl.Result{}, nil
 	}
@@ -197,6 +202,17 @@ func (r *Reconciler) pinnedSecrets(ctx context.Context, instance *v1alpha2.OpenS
 	if err != nil {
 		return "", nil, err
 	}
+	if r.adminChecked[instance.UID] != admin.UID {
+		// A password that does not match the hash would leave every new Pod
+		// unready behind a 401 with nothing pointing at the Secret.
+		if bcrypt.CompareHashAndPassword(admin.Data["password-hash"], admin.Data["password"]) != nil {
+			return "", nil, fmt.Errorf("admin Secret %s: password does not match password-hash", admin.Name)
+		}
+		if r.adminChecked == nil {
+			r.adminChecked = map[types.UID]types.UID{}
+		}
+		r.adminChecked[instance.UID] = admin.UID
+	}
 	return string(s3.UID), &adminCredentials{uid: string(admin.UID), user: string(admin.Data["username"]), password: string(admin.Data["password"])}, nil
 }
 
@@ -210,7 +226,7 @@ func (r *Reconciler) immutableSecret(ctx context.Context, namespace, what, name 
 	}
 	for _, key := range keys {
 		if len(secret.Data[key]) == 0 {
-			return nil, fmt.Errorf("%s Secret %s needs %s", what, name, strings.Join(keys, ", "))
+			return nil, fmt.Errorf("%s Secret %s needs %s", what, name, key)
 		}
 	}
 	return &secret, nil

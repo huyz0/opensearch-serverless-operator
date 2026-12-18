@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
+	"github.com/huyz0/opensearch-serverless-operator/internal/rust/lifecycle"
 )
 
 // Paths and ports inside a node Pod.
@@ -31,7 +32,6 @@ const (
 	httpPort      = 9200
 	transportPort = 9300
 	nodeBinary    = "/usr/local/bin/oss-node"
-	drainBinary   = "/usr/local/bin/oss-rust-drain"
 	minMemory     = int64(768 << 20)
 )
 
@@ -40,11 +40,11 @@ const (
 const (
 	envAccessKey = "S3_ACCESS_KEY_ID"
 	envSecretKey = "S3_SECRET_ACCESS_KEY"
-	envAdminUser = "SECURITY_ADMIN_USER"
+	envAdminUser = lifecycle.EnvUser
 	envAdminHash = "SECURITY_ADMIN_HASH"
 	// envAdminPassword is read by the readiness and drain helper, which
 	// calls the node's guarded lifecycle routes; the node never reads it.
-	envAdminPassword = "SECURITY_ADMIN_PASSWORD"
+	envAdminPassword = lifecycle.EnvPassword
 )
 
 var defaultPageCache = resource.MustParse("1Gi")

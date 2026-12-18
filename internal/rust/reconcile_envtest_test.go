@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -532,15 +533,31 @@ func (k *cluster) secret(name string, immutable bool, data map[string]string) *c
 
 func TestReconcileRunsSecurityWithAPinnedAdminSecret(t *testing.T) {
 	k := newCluster(t)
-	admin := map[string]string{"username": "admin", "password": "pw", "password-hash": "$2y$12$x"}
+	hash, err := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := map[string]string{"username": "admin", "password": "pw", "password-hash": string(hash)}
 	k.secret("admin-mutable", false, admin)
+	k.secret("admin-nohash", true, map[string]string{"username": "admin", "password": "pw"})
+	k.secret("admin-wrong", true, map[string]string{"username": "admin", "password": "other", "password-hash": string(hash)})
 	i := smallInstance()
 	i.Spec.Security = &v1alpha2.Security{AdminSecretRef: v1alpha2.LocalReference{Name: "admin-mutable"}}
 	i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"a.b": {Raw: []byte(`1`)}}
 	k.create(i)
-	k.reconcile()
-	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady); c == nil || c.Reason != "CredentialsUnavailable" || !strings.Contains(c.Message, "admin Secret admin-mutable must be immutable") {
-		t.Fatalf("condition %+v", c)
+	for _, refused := range []struct{ name, message string }{
+		{"admin-mutable", "admin Secret admin-mutable must be immutable"},
+		{"admin-nohash", "admin Secret admin-nohash needs password-hash"},
+		{"admin-wrong", "admin Secret admin-wrong: password does not match password-hash"},
+	} {
+		k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.Security.AdminSecretRef.Name = refused.name })
+		k.reconcile()
+		if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady); c == nil || c.Reason != "CredentialsUnavailable" || c.Message != refused.message {
+			t.Fatalf("%s: condition %+v", refused.name, c)
+		}
+		if pods := k.pods(); len(pods) != 0 {
+			t.Fatalf("%s: %d Pods created", refused.name, len(pods))
+		}
 	}
 	k.secret("admin", true, admin)
 	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.Security.AdminSecretRef.Name = "admin" })

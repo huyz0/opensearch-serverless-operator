@@ -208,12 +208,16 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   `username`, `password` and `password-hash` (bcrypt). The node gets the user
   and the hash; the operator and the Pod's lifecycle helper use the user and
   password. The operator pins the Secret's UID in the revision, as it does the
-  S3 Secret, so replacing it rolls Pods. The node's security plugin guards
+  S3 Secret, so replacing it rolls Pods. It checks the password against the
+  hash once per Secret UID and reports `CredentialsUnavailable` on a mismatch,
+  which would otherwise leave new Pods unready behind a 401. The node's security plugin guards
   `/_serverless/ready` and `/_serverless/drain`, so with security on the
   readiness probe is an exec probe running `oss-rust-drain ready` (basic auth
   from the Pod env) instead of an HTTP GET, and the preStop drain sends the
   same credentials. The helper ships in the node image at
-  `/usr/local/bin/oss-rust-drain`. Checked on k3s with RustFS (provisional):
+  `/usr/local/bin/oss-rust-drain`; it refuses an unknown command without a
+  request, so a mistyped probe can never drain the node, and both sides take
+  its command and env names from `internal/rust/lifecycle`. Checked on k3s with RustFS (provisional):
   Pods turn Ready through the exec probe, a wrong password gets 401, the
   settings PUT is applied with auth, and a deleted Pod drains (its probe then
   reads 503) with no failed preStop hook.
@@ -317,3 +321,19 @@ controller checks for keys that are both a value and a group and for bad
 - An `InvalidSpec` pass leaves the pool counts and `Progressing` as they were.
 - Rollouts go one Pod at a time across the instance; hundreds of Pods take
   hours. Parallel zones within the floor would be the first step.
+
+### Security follow-ups (slice 5a review)
+
+- The settings PUT sends the admin password as basic auth over plain HTTP on
+  9200 inside the Pod network, as any client of the node's plain listener
+  does. Send it over the edge TLS port when `edge.tls` is set, or ship a
+  NetworkPolicy limiting 9200 to the operator, peers and clients.
+- Replacing the admin Secret with a new password switches the operator at
+  once while old Pods still hold the old hash, so settings PUTs can get 401
+  until the roll ends. It converges through the 30 s retry; holding the PUT
+  until every ingest Pod is at the current revision would avoid the noise.
+- The password reaches the node container's environment for the helper, so
+  `pods/exec` can read it. A file mount readable only by the helper's user
+  would not help while both run in one container.
+- `status.credentialsUID` records only the S3 Secret; the admin pin shows
+  only through `status.revision`.

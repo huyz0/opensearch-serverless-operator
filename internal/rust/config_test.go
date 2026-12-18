@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
+	"github.com/huyz0/opensearch-serverless-operator/internal/rust/lifecycle"
 )
 
 func testInstance() *v1alpha2.OpenSearchServerless {
@@ -249,7 +250,7 @@ func TestSecurityProbesThroughTheHelperWithTheAdminCredentials(t *testing.T) {
 	}
 	i.Spec.Security = &v1alpha2.Security{AdminSecretRef: v1alpha2.LocalReference{Name: "admin"}}
 	c := NodePod(i, v1alpha2.RoleIngest, "zone-a", "rev1234567890abcd").Spec.Containers[0]
-	if c.ReadinessProbe.HTTPGet != nil || c.ReadinessProbe.Exec == nil || strings.Join(c.ReadinessProbe.Exec.Command, " ") != drainBinary+" ready" {
+	if c.ReadinessProbe.HTTPGet != nil || c.ReadinessProbe.Exec == nil || strings.Join(c.ReadinessProbe.Exec.Command, " ") != lifecycle.Binary+" "+lifecycle.Ready {
 		t.Fatalf("probe %+v", c.ReadinessProbe)
 	}
 	keys := map[string]string{}

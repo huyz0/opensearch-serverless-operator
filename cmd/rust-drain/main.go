@@ -1,8 +1,8 @@
 // Command rust-drain calls the Rust node's local lifecycle routes: with no
-// argument it drains the node on Pod shutdown; with "ready" it is the
-// readiness probe. When SECURITY_ADMIN_USER and SECURITY_ADMIN_PASSWORD are
-// set, both calls carry them, because the node's security plugin guards
-// these routes too.
+// argument or "drain" it drains the node on Pod shutdown; with "ready" it is
+// the readiness probe; anything else fails without calling the node. When
+// SECURITY_ADMIN_USER and SECURITY_ADMIN_PASSWORD are set, both calls carry
+// them, because the node's security plugin guards these routes too.
 package main
 
 import (
@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"github.com/huyz0/opensearch-serverless-operator/internal/rust/lifecycle"
 )
 
 const base = "http://127.0.0.1:9200"
@@ -21,7 +23,7 @@ const base = "http://127.0.0.1:9200"
 type credentials struct{ user, password string }
 
 func fromEnvironment() credentials {
-	return credentials{user: os.Getenv("SECURITY_ADMIN_USER"), password: os.Getenv("SECURITY_ADMIN_PASSWORD")}
+	return credentials{user: os.Getenv(lifecycle.EnvUser), password: os.Getenv(lifecycle.EnvPassword)}
 }
 
 func call(ctx context.Context, client *http.Client, method, endpoint string, creds credentials) error {
@@ -55,21 +57,33 @@ func ready(ctx context.Context, client *http.Client, endpoint string, creds cred
 	return call(ctx, client, http.MethodGet, endpoint, creds)
 }
 
-func run(args []string, client *http.Client, creds credentials) error {
-	if len(args) > 0 && args[0] == "ready" {
+// run dispatches on the command. An unknown one fails before any request,
+// so a mistyped probe command can never drain the node.
+func run(endpoint string, args []string, client *http.Client, creds credentials) error {
+	command := lifecycle.Drain
+	if len(args) > 0 {
+		command = args[0]
+	}
+	switch {
+	case len(args) > 1:
+		return fmt.Errorf("unexpected arguments %q", args[1:])
+	case command == lifecycle.Ready:
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		return ready(ctx, client, base+"/_serverless/ready", creds)
+		return ready(ctx, client, endpoint+"/_serverless/ready", creds)
+	case command == lifecycle.Drain:
+		ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
+		defer cancel()
+		return drain(ctx, client, endpoint+"/_serverless/drain", creds)
+	default:
+		return fmt.Errorf("unknown command %q", command)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
-	defer cancel()
-	return drain(ctx, client, base+"/_serverless/drain", creds)
 }
 
 func main() {
 	client := &http.Client{Transport: &http.Transport{},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	if err := run(os.Args[1:], client, fromEnvironment()); err != nil {
+	if err := run(base, os.Args[1:], client, fromEnvironment()); err != nil {
 		fmt.Fprintln(os.Stderr, "Rust node lifecycle call failed:", err)
 		os.Exit(1)
 	}

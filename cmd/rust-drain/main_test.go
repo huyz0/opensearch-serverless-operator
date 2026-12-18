@@ -63,3 +63,37 @@ func TestFromEnvironment(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// run dispatches each command to its own route and method, and refuses an
+// unknown command without a request, so a mistyped probe cannot drain.
+func TestRunDispatchesByCommand(t *testing.T) {
+	var got []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.Path)
+	}))
+	defer server.Close()
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{nil, "POST /_serverless/drain"},
+		{[]string{"drain"}, "POST /_serverless/drain"},
+		{[]string{"ready"}, "GET /_serverless/ready"},
+		{[]string{"readyz"}, ""},
+		{[]string{"--ready"}, ""},
+		{[]string{"ready", "extra"}, ""},
+	}
+	for _, c := range cases {
+		got = nil
+		err := run(server.URL, c.args, server.Client(), credentials{})
+		if c.want == "" {
+			if err == nil || len(got) != 0 {
+				t.Errorf("%q: want refusal without a request, got %v, %v", c.args, err, got)
+			}
+			continue
+		}
+		if err != nil || len(got) != 1 || got[0] != c.want {
+			t.Errorf("%q: want %s, got %v, %v", c.args, c.want, err, got)
+		}
+	}
+}

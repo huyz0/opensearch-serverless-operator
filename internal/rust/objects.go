@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
+	"github.com/huyz0/opensearch-serverless-operator/internal/rust/lifecycle"
 )
 
 // Labels on every object the operator creates for an instance.
@@ -229,7 +230,7 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 				Resources:      pool.Resources,
 				VolumeMounts:   mounts,
 				ReadinessProbe: readinessProbe(spec),
-				Lifecycle:      &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{drainBinary}}}},
+				Lifecycle:      &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{lifecycle.Binary}}}},
 				SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &escalate, ReadOnlyRootFilesystem: &readOnly,
 					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
 			}},
@@ -305,7 +306,7 @@ func podArgs(zone string) []string {
 func readinessProbe(spec *v1alpha2.OpenSearchServerlessSpec) *corev1.Probe {
 	probe := &corev1.Probe{PeriodSeconds: 5, TimeoutSeconds: 3, FailureThreshold: 2}
 	if spec.Security != nil {
-		probe.Exec = &corev1.ExecAction{Command: []string{drainBinary, "ready"}}
+		probe.Exec = &corev1.ExecAction{Command: []string{lifecycle.Binary, lifecycle.Ready}}
 	} else {
 		probe.HTTPGet = &corev1.HTTPGetAction{Path: "/_serverless/ready", Port: intstr.FromInt32(httpPort)}
 	}
