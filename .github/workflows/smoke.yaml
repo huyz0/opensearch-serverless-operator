@@ -1,0 +1,156 @@
+name: Smoke
+
+# Boots the operator and one Rust instance on kind, against RustFS and an
+# oss-node built from huyz0/opensearch-serverless, then writes and searches
+# (tools/smoke.sh). Building oss-node takes most of the run, so this runs on
+# main, nightly and by hand, and on a pull request only when it changes what
+# the smoke runs: the controller, the API, the images, the manifests or the
+# smoke itself.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - .github/workflows/smoke.yaml
+      - tools/smoke.sh
+      - api/**
+      - internal/**
+      - cmd/**
+      - go.mod
+      - go.sum
+      - Dockerfile
+      - runtime/**
+      - config/**
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      node_ref:
+        description: opensearch-serverless branch, tag or commit to build oss-node from
+        default: main
+
+# A newer commit to a pull request replaces its run in flight; runs on main
+# (pushes, nightly) queue instead, so a busy main still finishes a run.
+concurrency:
+  group: smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # Pinned images and tools. kind v0.27.0 brings its own node image by digest.
+  KIND_VERSION: v0.27.0
+  KIND_SHA256: a6875aaea358acf0ac07786b1a6755d08fd640f4c79b7a2e46681cc13f49a04b
+  REGISTRY_IMAGE: docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+  RUSTFS_IMAGE: docker.io/rustfs/rustfs:1.0.0@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff
+  RUST_BASE: docker.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+  NODE_FEATURES: reader,writer,coordinator
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  # Throwaway keys for the RustFS container this run starts and discards.
+  S3_ACCESS_KEY: smokeaccess
+  S3_SECRET_KEY: smokesecret12345
+  S3_BUCKET: smoke
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: huyz0/opensearch-serverless
+          ref: ${{ inputs.node_ref || 'main' }}
+          path: serverless
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install the node's pinned toolchain
+        working-directory: serverless
+        # rust-toolchain.toml picks the compiler; install it first so the
+        # cache key below names it.
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: serverless -> target
+          key: ${{ env.NODE_FEATURES }}
+          # Only main saves: a debug target directory per pull request would
+          # fill the repository's cache allowance.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build oss-node
+        working-directory: serverless
+        # rust-toolchain.toml in the checkout picks the compiler.
+        run: |
+          cargo build --locked -p oss-node --no-default-features --features "$NODE_FEATURES"
+          echo "oss-node from opensearch-serverless $(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Start a local registry, kind and RustFS
+        run: |
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/kind" \
+            "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+          printf '%s  %s\n' "$KIND_SHA256" "$RUNNER_TEMP/kind" | sha256sum --check -
+          chmod +x "$RUNNER_TEMP/kind"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+          docker run -d --restart=always --name kind-registry -p 127.0.0.1:5001:5000 "$REGISTRY_IMAGE"
+          # The zone label is what the instance's zone-a pools select.
+          "$RUNNER_TEMP/kind" create cluster --wait 120s --config - <<'EOF'
+          kind: Cluster
+          apiVersion: kind.x-k8s.io/v1alpha4
+          containerdConfigPatches:
+            - |-
+              [plugins."io.containerd.grpc.v1.cri".registry]
+                config_path = "/etc/containerd/certs.d"
+          nodes:
+            - role: control-plane
+              labels:
+                topology.kubernetes.io/zone: zone-a
+          EOF
+          for node in $("$RUNNER_TEMP/kind" get nodes); do
+            docker exec "$node" mkdir -p /etc/containerd/certs.d/localhost:5001
+            printf '[host."http://kind-registry:5000"]\n' |
+              docker exec -i "$node" cp /dev/stdin /etc/containerd/certs.d/localhost:5001/hosts.toml
+          done
+          docker network connect kind kind-registry
+
+          docker run -d --name rustfs --network kind -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_ACCESS_KEY="$S3_ACCESS_KEY" -e RUSTFS_SECRET_KEY="$S3_SECRET_KEY" \
+            -e RUSTFS_VOLUMES=/data -e RUSTFS_ADDRESS=0.0.0.0:9000 -e RUSTFS_CONSOLE_ENABLE=false \
+            -v rustfs-data:/data "$RUSTFS_IMAGE"
+          for _ in $(seq 60); do
+            code=$(curl --silent --output /dev/null --write-out '%{http_code}' \
+              --aws-sigv4 aws:amz:us-east-1:s3 --user "$S3_ACCESS_KEY:$S3_SECRET_KEY" \
+              -X PUT "http://127.0.0.1:9000/$S3_BUCKET" || true)
+            [ "$code" = 200 ] && break
+            sleep 1
+          done
+          [ "$code" = 200 ] || { docker logs rustfs; echo "could not create the bucket: $code"; exit 1; }
+          rustfs_ip=$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").IPAddress}}' rustfs)
+          echo "S3_ENDPOINT=http://$rustfs_ip:9000" >> "$GITHUB_ENV"
+
+      - name: Build and push the images
+        run: |
+          docker build -t localhost:5001/oss-operator:smoke .
+          docker push localhost:5001/oss-operator:smoke
+          mkdir -p runtime/staged-rust
+          cp serverless/target/debug/oss-node runtime/staged-rust/oss-node
+          docker build -f runtime/Dockerfile.rust --build-arg RUST_BASE="$RUST_BASE" \
+            -t localhost:5001/oss-node:smoke .
+          docker push localhost:5001/oss-node:smoke
+          operator=$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5001/oss-operator:smoke)
+          node=$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5001/oss-node:smoke)
+          [ -n "$operator" ] && [ -n "$node" ] || { echo "a pushed image has no digest"; exit 1; }
+          echo "OPERATOR_IMAGE=$operator" >> "$GITHUB_ENV"
+          echo "NODE_IMAGE=$node" >> "$GITHUB_ENV"
+
+      - name: Boot an instance, write and search
+        run: tools/smoke.sh
+
+      - name: RustFS log
+        if: failure()
+        run: docker logs --tail 200 rustfs
