@@ -16,7 +16,11 @@ The image holds:
   for native plugins.
 - `/usr/local/bin/oss-rust-drain`, the static lifecycle helper from
   `cmd/rust-drain`: the preStop drain, the readiness probe when security is
-  on, and the copier that delivers plugin files.
+  on, the startup and liveness probe (`live`), and the copier that delivers
+  plugin files. Build it from the same commit as the operator. A helper from
+  before `live` existed fails both probes: upgrade the node image first, then
+  the operator, or new Pods never become Ready (the rollout waits, and the
+  old Pods keep serving).
 
 It runs as UID and GID 10001 with a read-only root filesystem; the operator
 mounts every writable path.

@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -103,6 +105,15 @@ func (s *suite) install() {
 		t.Fatal(err)
 	}
 	s.auth = [2]string{"admin", password}
+	// A rerun replaces the earlier run's instance and Services.
+	old := &v1alpha2.OpenSearchServerless{ObjectMeta: metav1.ObjectMeta{Name: instance, Namespace: namespace}}
+	_ = s.c.Delete(ctx, old)
+	s.eventually("earlier instance gone", 3*time.Minute, func() bool {
+		return apierrors.IsNotFound(s.c.Get(ctx, client.ObjectKeyFromObject(old), old))
+	})
+	for _, role := range []string{v1alpha2.RoleIngest, v1alpha2.RoleSearch} {
+		_ = s.c.Delete(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "chaos-" + role + "-nodeport", Namespace: namespace}})
+	}
 	run := fmt.Sprint(time.Now().Unix())
 	immutable := true
 	secrets := []*corev1.Secret{
@@ -278,6 +289,37 @@ func (s *suite) pods(role, zone string) []corev1.Pod {
 	return live
 }
 
+// restarts is the node container's restart count of a Pod, -1 when unknown.
+func restarts(p corev1.Pod) int32 {
+	for _, c := range p.Status.ContainerStatuses {
+		if c.Name == "oss-node" {
+			return c.RestartCount
+		}
+	}
+	return -1
+}
+
+// restartCounts maps every live instance Pod to its node restart count.
+func (s *suite) restartCounts() map[string]int32 {
+	counts := map[string]int32{}
+	for _, role := range []string{v1alpha2.RoleIngest, v1alpha2.RoleSearch} {
+		for _, p := range s.pods(role, "") {
+			counts[p.Name] = restarts(p)
+		}
+	}
+	return counts
+}
+
+// noRestarts fails when a Pod in before restarted its node since.
+func (s *suite) noRestarts(scenario string, before map[string]int32) {
+	s.t.Helper()
+	for name, after := range s.restartCounts() {
+		if n, ok := before[name]; ok && after > n {
+			s.t.Errorf("%s: Pod %s restarted its node (%d to %d)", scenario, name, n, after)
+		}
+	}
+}
+
 func (s *suite) onePod(role, zone string) corev1.Pod {
 	s.t.Helper()
 	pods := s.pods(role, zone)
@@ -386,14 +428,21 @@ func (s *suite) writesResume(scenario string, from time.Time, within time.Durati
 	s.record(scenario, "writes acknowledged again", time.Since(from))
 }
 
-// verify stops the writer and reads back every acknowledged write.
+// verify stops the writer, waits until search counts at least every
+// acknowledged write, and reads each one back.
 func (s *suite) verify() {
 	s.t.Helper()
 	close(s.writer.stop)
 	<-s.writer.done
+	acked := len(s.writer.ok)
+	s.eventually("search counts every acknowledged write", 3*time.Minute, func() bool {
+		code, body := s.request(searchPort, http.MethodGet, "/"+index+"/_count", nil)
+		var count struct{ Count int }
+		return code == http.StatusOK && json.Unmarshal(body, &count) == nil && count.Count >= acked
+	})
 	for _, id := range s.writer.ok {
 		var code int
-		for attempt := 0; attempt < 5; attempt++ {
+		for attempt := 0; attempt < 10; attempt++ {
 			code, _ = s.request(searchPort, http.MethodGet, fmt.Sprintf("/%s/_doc/%d", index, id), nil)
 			if code == http.StatusOK {
 				break

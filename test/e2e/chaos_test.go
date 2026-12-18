@@ -4,7 +4,7 @@ package e2e
 
 import (
 	"context"
-	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -49,13 +49,16 @@ func TestFailureScenarios(t *testing.T) {
 		name string
 		run  func(*suite, string)
 	}{
-		{"pod killed", podKilled},
+		{"search Pod killed", podKilled(v1alpha2.RoleSearch)},
+		{"ingest Pod killed", podKilled(v1alpha2.RoleIngest)},
 		{"node container killed", containerKilled},
 		{"node process frozen", processFrozen},
 		{"owned objects and the operator deleted", objectsDeleted},
+		{"operator killed mid-rollout", operatorKilledMidRollout},
 		{"store unreachable for 60 s", storeOutage},
 		{"ingest and search partitioned for 60 s", transportPartition},
 		{"worker node lost, then a rollout", nodeLost},
+		{"worker node frozen past eviction, rollout, then thawed", nodeFrozen},
 		{"zone lost, then a rollout", zoneLost},
 	}
 	for _, sc := range scenarios {
@@ -72,16 +75,18 @@ func TestFailureScenarios(t *testing.T) {
 	s.verify()
 }
 
-// podKilled: Chaos Mesh kills a search Pod; the operator replaces it.
-func podKilled(s *suite, name string) {
-	start := time.Now()
-	s.chaos("PodChaos", "pod-kill", map[string]any{"action": "pod-kill", "mode": "one", "selector": selector(v1alpha2.RoleSearch, "zone-a")})
-	s.eventually(name+": the Pod is replaced", recoverPod, func() bool {
-		c := s.condition("Ready")
-		return c != nil && c.Status == metav1.ConditionFalse
-	})
-	s.waitReady(name, recoverPod)
-	s.record(name, "Ready again, from the kill", time.Since(start))
+// podKilled: Chaos Mesh kills a Pod of the role; the operator replaces it.
+func podKilled(role string) func(*suite, string) {
+	return func(s *suite, name string) {
+		start := time.Now()
+		s.chaos("PodChaos", "pod-kill-"+role, map[string]any{"action": "pod-kill", "mode": "one", "selector": selector(role, "zone-a")})
+		s.eventually(name+": the Pod is replaced", recoverPod, func() bool {
+			c := s.condition("Ready")
+			return c != nil && c.Status == metav1.ConditionFalse
+		})
+		s.waitReady(name, recoverPod)
+		s.record(name, "Ready again, from the kill", time.Since(start))
+	}
 }
 
 // containerKilled: Chaos Mesh kills the node container of an ingest Pod; the
@@ -96,7 +101,7 @@ func containerKilled(s *suite, name string) {
 		if err := s.c.Get(context.Background(), client.ObjectKeyFromObject(&pod), &p); err != nil {
 			return false
 		}
-		return len(p.Status.ContainerStatuses) > 0 && p.Status.ContainerStatuses[0].RestartCount > pod.Status.ContainerStatuses[0].RestartCount
+		return restarts(p) > restarts(pod)
 	})
 	s.waitReady(name, recoverPod)
 	s.record(name, "Ready again, from the kill", time.Since(start))
@@ -116,7 +121,7 @@ func processFrozen(s *suite, name string) {
 		if err := s.c.Get(context.Background(), client.ObjectKeyFromObject(&pod), &p); err != nil {
 			return false
 		}
-		return len(p.Status.ContainerStatuses) > 0 && p.Status.ContainerStatuses[0].RestartCount > pod.Status.ContainerStatuses[0].RestartCount
+		return restarts(p) > restarts(pod)
 	})
 	s.record(name, "restarted by liveness", time.Since(start))
 	s.waitReady(name, recoverPod)
@@ -166,6 +171,7 @@ func objectOf(list client.ObjectList) client.Object {
 // storeOutage: Chaos Mesh cuts every node off from RustFS for 60 s.
 func storeOutage(s *suite, name string) {
 	start := time.Now()
+	before := s.restartCounts()
 	s.chaos("NetworkChaos", "store-outage", map[string]any{"action": "partition", "mode": "all", "direction": "to",
 		"selector":        map[string]any{"namespaces": []any{namespace}, "labelSelectors": map[string]any{"serverless.opensearch.org/instance": instance}},
 		"externalTargets": []any{s.rustfsIP}, "duration": "60s"})
@@ -174,12 +180,15 @@ func storeOutage(s *suite, name string) {
 	s.writesResume(name, end, recoverPod)
 	s.waitReady(name, recoverPod)
 	s.record(name, "Ready again, from the start of the outage", time.Since(start))
+	// Liveness outlasts a short outage instead of restarting every node.
+	s.noRestarts(name, before)
 }
 
 // transportPartition: Chaos Mesh partitions the search Pods from the ingest
 // Pods for 60 s.
 func transportPartition(s *suite, name string) {
 	start := time.Now()
+	before := s.restartCounts()
 	s.chaos("NetworkChaos", "transport-partition", map[string]any{"action": "partition", "mode": "all", "direction": "both",
 		"selector": selector(v1alpha2.RoleSearch, ""),
 		"target":   map[string]any{"mode": "all", "selector": selector(v1alpha2.RoleIngest, "")},
@@ -188,6 +197,7 @@ func transportPartition(s *suite, name string) {
 	s.writesResume(name, time.Now(), recoverPod)
 	s.waitReady(name, recoverPod)
 	s.record(name, "Ready again, from the start of the partition", time.Since(start))
+	s.noRestarts(name, before)
 }
 
 // nodeLost: the kind node under the zone-a ingest Pod stops, as a machine
@@ -253,20 +263,35 @@ func ready(p corev1.Pod) bool {
 	return false
 }
 
+// bumpNodeSetting changes a harmless node-local key, which rolls every Pod.
+func (s *suite) bumpNodeSetting() {
+	s.t.Helper()
+	s.eventually("node setting updated", time.Minute, func() bool {
+		i := s.instance()
+		if i.Spec.NodeSettings == nil {
+			i.Spec.NodeSettings = map[string]string{}
+		}
+		current := i.Spec.NodeSettings["serverless.node.http_max_connections"]
+		next := "4000"
+		if current == "4000" {
+			next = "4001"
+		}
+		i.Spec.NodeSettings["serverless.node.http_max_connections"] = next
+		return s.c.Update(context.Background(), i) == nil
+	})
+}
+
 // rollAndWait changes a node setting and waits until every live Pod that
 // counts is Ready at the new revision.
 func (s *suite) rollAndWait(name string, counts func(corev1.Pod) bool) {
-	ctx := context.Background()
-	i := s.instance()
-	before := i.Status.Revision
-	if i.Spec.NodeSettings == nil {
-		i.Spec.NodeSettings = map[string]string{}
-	}
-	// A harmless node-local key: any change rolls every Pod.
-	i.Spec.NodeSettings["serverless.node.http_max_connections"] = fmt.Sprint(4000 + time.Now().Unix()%1000)
-	if err := s.c.Update(ctx, i); err != nil {
-		s.t.Fatal(err)
-	}
+	before := s.instance().Status.Revision
+	s.bumpNodeSetting()
+	s.waitRolled(name, before, counts)
+}
+
+// waitRolled waits until the revision moved off before and every live Pod
+// that counts is Ready at it.
+func (s *suite) waitRolled(name, before string, counts func(corev1.Pod) bool) {
 	start := time.Now()
 	s.eventually(name+": rollout completes", rollout, func() bool {
 		revision := s.instance().Status.Revision
@@ -288,4 +313,54 @@ func (s *suite) rollAndWait(name string, counts func(corev1.Pod) bool) {
 		return n > 0
 	})
 	s.record(name, "rollout completed", time.Since(start))
+}
+
+// operatorKilledMidRollout: the operator Pod is deleted while a rollout has
+// a surge Pod up; the new operator finishes the rollout.
+func operatorKilledMidRollout(s *suite, name string) {
+	ctx := context.Background()
+	before := s.instance().Status.Revision
+	s.bumpNodeSetting()
+	s.eventually(name+": a surge Pod exists", recoverPod, func() bool {
+		revision := s.instance().Status.Revision
+		if revision == before {
+			return false
+		}
+		for _, p := range s.pods(v1alpha2.RoleIngest, "") {
+			if p.Labels["serverless.opensearch.org/revision"] == revision {
+				return true
+			}
+		}
+		return false
+	})
+	if err := s.c.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(namespace), client.MatchingLabels{"app.kubernetes.io/name": "oss-operator"}); err != nil {
+		s.t.Fatal(err)
+	}
+	s.waitRolled(name, before, func(corev1.Pod) bool { return true })
+	s.waitReady(name, recoverPod)
+}
+
+// nodeFrozen: the kind node under the zone-a search Pod is paused, kubelet
+// and node process alike, past eviction and the lost-Pod minute. A rollout
+// completes meanwhile; then the node thaws with its old node process,
+// which the kubelet stops, and no acknowledged write is lost.
+func nodeFrozen(s *suite, name string) {
+	pod := s.onePod(v1alpha2.RoleSearch, "zone-a")
+	node := pod.Spec.NodeName
+	start := time.Now()
+	s.docker("pause", node)
+	defer func() { exec.Command("docker", "unpause", node).Run() }()
+	s.eventually(name+": a zone-a search Pod runs on another node", recoverNode, func() bool {
+		for _, p := range s.pods(v1alpha2.RoleSearch, "zone-a") {
+			if p.Spec.NodeName != "" && p.Spec.NodeName != node && ready(p) {
+				return true
+			}
+		}
+		return false
+	})
+	s.record(name, "search Pod replaced on a live node", time.Since(start))
+	s.rollAndWait(name, func(p corev1.Pod) bool { return p.Spec.NodeName != node })
+	s.docker("unpause", node)
+	s.waitReady(name+": node thawed", recoverNode)
+	s.writesResume(name, time.Now(), recoverPod)
 }

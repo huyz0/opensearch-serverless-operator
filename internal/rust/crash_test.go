@@ -81,12 +81,12 @@ func TestCrashingReportsWhyAPodCannotStart(t *testing.T) {
 		want string
 	}{
 		{noNode, "Pod a cannot be scheduled: 0/3 nodes are available: 3 node(s) didn't match Pod's node affinity/selector."},
-		{waiting(fresh(), false, "ImagePullBackOff", "Back-off pulling image \"r/oss-node@sha256:00\""), "Pod a cannot start: ImagePullBackOff: Back-off pulling image \"r/oss-node@sha256:00\""},
+		{waiting(fresh(), false, "ImagePullBackOff", "Back-off pulling image \"r/oss-node@sha256:00\""), "Pod a cannot start: ImagePullBackOff"},
 		{waiting(fresh(), false, "CreateContainerConfigError", "secret \"admin\" not found"), "Pod a cannot start: CreateContainerConfigError: secret \"admin\" not found"},
 		{waiting(fresh(), true, "ErrImagePull", "not found"), "Pod a cannot start: ErrImagePull: not found"},
 		{initCrash, "Pod a restarted 2 times, last exit 1: opensearch-serverless node: x"},
 		{waiting(fresh(), false, "ContainerCreating", ""), ""},
-		{waiting(fresh(), false, "ImagePullBackOff", strings.Repeat("y", 400)), "Pod a cannot start: ImagePullBackOff: " + strings.Repeat("y", crashMessageBytes) + "..."},
+		{waiting(fresh(), false, "CreateContainerError", strings.Repeat("y", 400)), "Pod a cannot start: CreateContainerError: " + strings.Repeat("y", crashMessageBytes) + "..."},
 	}
 	for n, c := range cases {
 		if got := crashing(Groups(i, []*corev1.Pod{c.pod}), "new"); got != c.want {

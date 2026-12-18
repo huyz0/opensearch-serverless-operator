@@ -62,7 +62,7 @@ env:
 jobs:
   smoke:
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -173,19 +173,30 @@ jobs:
       - name: Install Chaos Mesh
         run: |
           kubectl -n oss-system delete oss smoke --wait=true --timeout=180s
+          # The scenarios stop workers. What runs the test, the operator,
+          # cluster DNS and the Chaos Mesh controller, stays on the control
+          # plane, so a stopped worker takes down only instance Pods.
+          on_control_plane='{"spec":{"template":{"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":""},"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]}}}}'
+          kubectl -n oss-system patch deploy oss-operator --type merge -p "$on_control_plane"
+          kubectl -n kube-system patch deploy coredns --type merge -p "$on_control_plane"
+          kubectl -n oss-system rollout status deploy/oss-operator --timeout=180s
+          kubectl -n kube-system rollout status deploy/coredns --timeout=180s
           helm repo add chaos-mesh https://charts.chaos-mesh.org
           helm install chaos-mesh chaos-mesh/chaos-mesh --version "$CHAOS_MESH_CHART" \
             --namespace chaos-mesh --create-namespace \
             --set chaosDaemon.runtime=containerd \
             --set chaosDaemon.socketPath=/run/containerd/containerd.sock \
-            --set dashboard.create=false --wait --timeout 8m
+            --set dashboard.create=false --set dnsServer.create=false \
+            --set-json 'controllerManager.nodeSelector={"node-role.kubernetes.io/control-plane":""}' \
+            --set-json 'controllerManager.tolerations=[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]' \
+            --wait --timeout 8m
 
       - name: Failure scenarios
         env:
           KIND_CLUSTER: kind
           RUSTFS_CONTAINER: rustfs
           CHAOS_BUCKET: chaos
-        run: go test -tags e2e -count=1 -timeout 100m -v ./test/e2e
+        run: go test -tags e2e -count=1 -timeout 110m -v ./test/e2e
 
       - name: RustFS log
         if: failure()

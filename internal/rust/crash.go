@@ -39,7 +39,13 @@ func crashing(groups []Group, revision string) string {
 			statuses := append(append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...), pod.Status.ContainerStatuses...)
 			for _, c := range statuses {
 				if w := c.State.Waiting; w != nil && cannotStart[w.Reason] {
-					return "Pod " + pod.Name + " cannot start: " + w.Reason + ": " + clean(w.Message)
+					message := "Pod " + pod.Name + " cannot start: " + w.Reason
+					if w.Reason != "ImagePullBackOff" {
+						// The back-off text changes with every retry; the
+						// reason alone keeps the status from churning.
+						message += ": " + clean(w.Message)
+					}
+					return message
 				}
 				if message := crashLoop(c); message != "" {
 					return "Pod " + pod.Name + " " + message

@@ -204,7 +204,10 @@ func (g Group) pick(pods []*corev1.Pod, now time.Time, newest bool) *corev1.Pod 
 // draining. A rollout moves to the next group only once the groups before it
 // have finished draining. A group whose new Pod cannot be scheduled, such as
 // one in a zone with no node left, does not hold the groups after it: that
-// Pod takes nothing away, and the group continues once it schedules.
+// Pod takes nothing away, and the group continues once it schedules. While
+// it waits, the group removes outdated Pods that serve nothing and keeps its
+// surge Pod. A cluster autoscaler marks a surge Pod Unschedulable until it
+// adds a node, so with one, rollouts run in several groups at once.
 func Plan(groups []Group, revision string, now time.Time) Action {
 	for _, g := range groups {
 		for _, pod := range g.Pods {
@@ -220,6 +223,7 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 		}
 	}
 	var drainingGroup *Group
+	stuck := map[int]bool{}
 	for i, g := range groups {
 		live := g.live()
 		var outdated []*corev1.Pod
@@ -244,6 +248,18 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 		}
 		if unsettled != nil {
 			if unschedulable(unsettled) {
+				// No node can take the new Pod. Its group keeps the drain
+				// rule, lets an outdated Pod that serves nothing go, and
+				// otherwise stands aside, surge and all, until one can.
+				if g.draining(now) {
+					return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Reason: "WaitingForDrain"}
+				}
+				for _, pod := range outdated {
+					if _, ready := readySince(pod); !ready {
+						return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: pod, Reason: "RetireUnserving"}
+					}
+				}
+				stuck[i] = true
 				continue
 			}
 			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Pod: unsettled, Reason: "WaitingForPodToSettle"}
@@ -260,9 +276,9 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 		}
 		return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: victim, Reason: "RolloutRetire"}
 	}
-	for _, g := range groups {
+	for i, g := range groups {
 		live := g.live()
-		if int32(len(live)) <= g.Spec.Replicas {
+		if int32(len(live)) <= g.Spec.Replicas || stuck[i] {
 			continue
 		}
 		if g.draining(now) {

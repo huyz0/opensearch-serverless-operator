@@ -890,6 +890,31 @@ func TestReconcileRollsTheLiveZoneWhileAnotherHasNoNode(t *testing.T) {
 		k.now = k.now.Add(time.Minute)
 		revision = k.instance().Status.Revision
 	}
+	created := map[string]bool{}
+	for _, p := range k.pods() {
+		if deadZone(p) {
+			created[p.Name] = true
+		}
+	}
+	// A few more passes change nothing in the dead zone: no surge is
+	// deleted and made again.
+	for step := 0; step < 5; step++ {
+		k.reconcile()
+		noNode()
+		k.now = k.now.Add(time.Minute)
+	}
+	dead := 0
+	for _, p := range k.pods() {
+		if deadZone(p) {
+			dead++
+			if !created[p.Name] {
+				t.Fatalf("dead zone Pod %s was made after the rollout settled", p.Name)
+			}
+		}
+	}
+	if dead != 1 {
+		t.Fatalf("%d Pods in the dead zone, want its one replica", dead)
+	}
 	for _, p := range k.pods() {
 		if !deadZone(p) && p.Labels[LabelRevision] != revision {
 			t.Fatalf("Pod %s in %s still at %s while zone-a's search nodes are down", p.Name, p.Labels[LabelZone], p.Labels[LabelRevision])

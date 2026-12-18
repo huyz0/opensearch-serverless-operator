@@ -1,6 +1,9 @@
 package rust
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -309,6 +312,13 @@ func TestPodsLeaveALostNodeAfterAMinute(t *testing.T) {
 	if len(i.Spec.Search.Tolerations) != 1 {
 		t.Fatalf("the spec's tolerations were changed: %v", i.Spec.Search.Tolerations)
 	}
+	// A pool that tolerates every taint forever keeps that: a 60 s default
+	// beside it would win, as the shortest matching toleration does.
+	i.Spec.Search.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists}}
+	ts = NodePod(i, v1alpha2.RoleSearch, "zone-a", "rev1234567890abcd").Spec.Tolerations
+	if len(ts) != 1 {
+		t.Fatalf("defaults added beside a toleration of everything: %v", ts)
+	}
 }
 
 // A node that stops answering is restarted: the helper's live check passes
@@ -329,8 +339,10 @@ func TestANodeThatStopsAnsweringIsRestarted(t *testing.T) {
 		if budget := c.StartupProbe.PeriodSeconds * c.StartupProbe.FailureThreshold; budget < 300 {
 			t.Errorf("startup allows %ds, want at least 300", budget)
 		}
-		if budget := c.LivenessProbe.PeriodSeconds * c.LivenessProbe.FailureThreshold; budget < 60 {
-			t.Errorf("liveness restarts after %ds of silence, want at least 60", budget)
+		// A store outage can hold the node's request workers; liveness
+		// must outlast a short one rather than restart every node at once.
+		if budget := c.LivenessProbe.PeriodSeconds * c.LivenessProbe.FailureThreshold; budget < 120 {
+			t.Errorf("liveness restarts after %ds of silence, want at least 120", budget)
 		}
 		// A silent node cannot drain: its kill skips most of the drain grace.
 		if g := c.LivenessProbe.TerminationGracePeriodSeconds; g == nil || *g > 15 {
@@ -348,5 +360,27 @@ func TestNodeLogTailBecomesTheTerminationMessage(t *testing.T) {
 	c := NodePod(testInstance(), v1alpha2.RoleIngest, "zone-a", "rev1234567890abcd").Spec.Containers[0]
 	if c.TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError {
 		t.Fatalf("termination message policy %q", c.TerminationMessagePolicy)
+	}
+}
+
+// templatePin is the hash of the Pod rendered for testInstance at
+// podTemplateVersion. A change to NodePod that every instance gets moves the
+// hash: raise podTemplateVersion, so running Pods roll onto the change, and
+// then update both values here.
+const (
+	templatePin        = "c942209c24a97351"
+	templatePinVersion = "v2"
+)
+
+func TestAPodTemplateChangeRaisesTheTemplateVersion(t *testing.T) {
+	rendered, err := json.Marshal(NodePod(testInstance(), v1alpha2.RoleIngest, "zone-a", "rev1234567890abcd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(rendered)
+	got := hex.EncodeToString(sum[:8])
+	if podTemplateVersion != templatePinVersion || got != templatePin {
+		t.Fatalf("the Pod template is %s at %s, pinned %s at %s: if NodePod changed for every instance, raise podTemplateVersion; then pin both",
+			got, podTemplateVersion, templatePin, templatePinVersion)
 	}
 }

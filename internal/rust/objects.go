@@ -247,7 +247,7 @@ func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision strin
 				VolumeMounts:   mounts,
 				ReadinessProbe: readinessProbe(spec),
 				StartupProbe:   liveProbe(5, 120),
-				LivenessProbe:  liveProbe(10, 6),
+				LivenessProbe:  liveProbe(10, 12),
 				// The node reports a refused configuration on stderr and exits;
 				// the log tail becomes the termination message the status shows.
 				TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
@@ -337,14 +337,16 @@ const lostNodeSeconds = int64(60)
 const liveKillGrace = int64(10)
 
 // nodeTolerations is the pool's tolerations plus the not-ready and
-// unreachable ones with lostNodeSeconds, for whichever of the two the pool
-// does not set itself.
+// unreachable ones with lostNodeSeconds, for whichever of the two taints no
+// pool toleration already matches. The shortest matching toleration wins,
+// so a default beside the pool's own would override it.
 func nodeTolerations(pool []corev1.Toleration) []corev1.Toleration {
 	out := append([]corev1.Toleration{}, pool...)
 	for _, key := range []string{corev1.TaintNodeNotReady, corev1.TaintNodeUnreachable} {
+		taint := &corev1.Taint{Key: key, Effect: corev1.TaintEffectNoExecute}
 		set := false
-		for _, t := range pool {
-			if t.Key == key {
+		for i := range pool {
+			if pool[i].ToleratesTaint(taint) {
 				set = true
 			}
 		}
