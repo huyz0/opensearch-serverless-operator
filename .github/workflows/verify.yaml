@@ -35,8 +35,9 @@ jobs:
         run: python tools/test_strip_pr_footer.py
 
   images:
-    # The smoke run (smoke.yaml) builds oss-node and so runs only on main;
-    # this keeps what it depends on buildable on every pull request.
+    # The smoke run (smoke.yaml) builds oss-node, so it skips pull requests
+    # that change only docs or tooling; this keeps the images and manifests
+    # buildable on every pull request.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

@@ -3,8 +3,9 @@ name: Smoke
 # Boots the operator and one Rust instance on kind, against RustFS and an
 # oss-node built from huyz0/opensearch-serverless, then writes and searches
 # (tools/smoke.sh). Building oss-node takes most of the run, so this runs on
-# main, nightly and by hand, and on a pull request only when it changes the
-# smoke itself, the images or the install manifests.
+# main, nightly and by hand, and on a pull request only when it changes what
+# the smoke runs: the controller, the API, the images, the manifests or the
+# smoke itself.
 on:
   push:
     branches: [main]
@@ -12,7 +13,11 @@ on:
     paths:
       - .github/workflows/smoke.yaml
       - tools/smoke.sh
-      - cmd/bcrypt-hash/**
+      - api/**
+      - internal/**
+      - cmd/**
+      - go.mod
+      - go.sum
       - Dockerfile
       - runtime/**
       - config/**
@@ -24,10 +29,11 @@ on:
         description: opensearch-serverless branch, tag or commit to build oss-node from
         default: main
 
-# A newer commit to the same branch or pull request replaces a run in flight.
+# A newer commit to a pull request replaces its run in flight; runs on main
+# (pushes, nightly) queue instead, so a busy main still finishes a run.
 concurrency:
   group: smoke-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -63,17 +69,25 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - uses: Swatinem/rust-cache@v2
+      - name: Install the node's pinned toolchain
+        working-directory: serverless
+        # rust-toolchain.toml picks the compiler; install it first so the
+        # cache key below names it.
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: serverless -> target
           key: ${{ env.NODE_FEATURES }}
+          # Only main saves: a debug target directory per pull request would
+          # fill the repository's cache allowance.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build oss-node
         working-directory: serverless
         # rust-toolchain.toml in the checkout picks the compiler.
         run: |
           cargo build --locked -p oss-node --no-default-features --features "$NODE_FEATURES"
-          echo "oss-node from opensearch-serverless $(git rev-parse HEAD)"
+          echo "oss-node from opensearch-serverless $(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Start a local registry, kind and RustFS
         run: |
@@ -128,8 +142,11 @@ jobs:
           docker build -f runtime/Dockerfile.rust --build-arg RUST_BASE="$RUST_BASE" \
             -t localhost:5001/oss-node:smoke .
           docker push localhost:5001/oss-node:smoke
-          echo "OPERATOR_IMAGE=$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5001/oss-operator:smoke)" >> "$GITHUB_ENV"
-          echo "NODE_IMAGE=$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5001/oss-node:smoke)" >> "$GITHUB_ENV"
+          operator=$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5001/oss-operator:smoke)
+          node=$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5001/oss-node:smoke)
+          [ -n "$operator" ] && [ -n "$node" ] || { echo "a pushed image has no digest"; exit 1; }
+          echo "OPERATOR_IMAGE=$operator" >> "$GITHUB_ENV"
+          echo "NODE_IMAGE=$node" >> "$GITHUB_ENV"
 
       - name: Boot an instance, write and search
         run: tools/smoke.sh

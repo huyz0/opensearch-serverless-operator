@@ -352,9 +352,11 @@ back as a Rust-shaped feature when a measurement shows it is needed.
    for it. `.github/workflows/smoke.yaml` runs it on kind with a local
    registry and RustFS 1.0.0 by digest, building oss-node (reader, writer,
    coordinator) from opensearch-serverless main or a given ref, on main
-   pushes, nightly and by hand. Each pull request builds the operator image
-   and the node image's helper stage, renders `config/rust` and lints the
-   script. The script passed on the sandbox k3s. Its first reruns, which
+   pushes, nightly, by hand and on pull requests that change the controller,
+   API, images, manifests or the smoke. The write goes through the ingest
+   Service and the search through the search Service. Every pull request
+   builds the operator image and the node image's helper stage, renders
+   `config/rust` and lints the script. The script passed on the sandbox k3s. Its first reruns, which
    deleted and recreated the admin Secret under the same name while the
    previous run's Pods were still terminating, started new Pods on the old
    password (the kubelet caches immutable Secrets), so every request got 401
