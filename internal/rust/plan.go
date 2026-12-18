@@ -1,0 +1,229 @@
+package rust
+
+import (
+	"sort"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
+)
+
+// ActionKind is the one change a reconcile pass makes to node Pods.
+type ActionKind string
+
+// The changes a pass can make. Each pass makes at most one, so every effect is
+// observed before the next is chosen.
+const (
+	ActionNone   ActionKind = ""
+	ActionCreate ActionKind = "Create"
+	ActionDelete ActionKind = "Delete"
+	ActionWait   ActionKind = "Wait"
+)
+
+// Action is the planner's answer: what to do, where, and why.
+type Action struct {
+	Kind   ActionKind
+	Role   string
+	Zone   string
+	Pod    *corev1.Pod
+	Reason string
+}
+
+// Group is the Pods of one role in one zone.
+type Group struct {
+	Role, Zone string
+	Spec       v1alpha2.Zone
+	MinReady   time.Duration
+	Pods       []*corev1.Pod
+}
+
+const defaultMinReady = 30 * time.Second
+
+// Groups sorts an instance's live Pods into role/zone groups, ingest first so
+// that a rollout moves writers before readers. Pods of a role or zone no
+// longer in the spec form groups with zero replicas, so they are scaled away.
+func Groups(instance *v1alpha2.OpenSearchServerless, pods []*corev1.Pod) []Group {
+	type key struct{ role, zone string }
+	byKey := map[key]*Group{}
+	var order []key
+	add := func(k key, z v1alpha2.Zone, minReady time.Duration) {
+		if _, ok := byKey[k]; !ok {
+			byKey[k] = &Group{Role: k.role, Zone: k.zone, Spec: z, MinReady: minReady}
+			order = append(order, k)
+		}
+	}
+	for _, role := range instance.Spec.Roles() {
+		pool := instance.Spec.Pool(role)
+		minReady := defaultMinReady
+		if pool.MinReadySeconds != nil {
+			minReady = time.Duration(*pool.MinReadySeconds) * time.Second
+		}
+		for _, zone := range pool.Zones {
+			add(key{role, zone.Name}, zone, minReady)
+		}
+	}
+	for _, pod := range pods {
+		k := key{pod.Labels[LabelRole], podZone(pod)}
+		add(k, v1alpha2.Zone{}, defaultMinReady)
+		byKey[k].Pods = append(byKey[k].Pods, pod)
+	}
+	groups := make([]Group, 0, len(order))
+	for _, k := range order {
+		g := byKey[k]
+		sort.Slice(g.Pods, func(i, j int) bool {
+			a, b := g.Pods[i].CreationTimestamp, g.Pods[j].CreationTimestamp
+			if !a.Equal(&b) {
+				return a.Before(&b)
+			}
+			return g.Pods[i].Name < g.Pods[j].Name
+		})
+		groups = append(groups, *g)
+	}
+	return groups
+}
+
+// podZone is the zone a Pod was created for: the value its node affinity requires.
+func podZone(pod *corev1.Pod) string {
+	if a := pod.Spec.Affinity; a != nil && a.NodeAffinity != nil && a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil {
+		for _, term := range a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+			for _, req := range term.MatchExpressions {
+				if req.Key == zoneLabel && len(req.Values) == 1 {
+					return req.Values[0]
+				}
+			}
+		}
+	}
+	return pod.Labels[LabelZone]
+}
+
+func terminating(pod *corev1.Pod) bool {
+	return pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
+}
+
+// readySince is when the Pod last became Ready, or false when it is not Ready.
+func readySince(pod *corev1.Pod) (time.Time, bool) {
+	if terminating(pod) {
+		return time.Time{}, false
+	}
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+			return c.LastTransitionTime.Time, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// settled is a Pod that has been Ready for the group's minReady: past the
+// node's slow-start ramp, so it counts toward the floor.
+func (g Group) settled(pod *corev1.Pod, now time.Time) bool {
+	since, ok := readySince(pod)
+	return ok && !now.Before(since.Add(g.MinReady))
+}
+
+func (g Group) live() []*corev1.Pod {
+	var live []*corev1.Pod
+	for _, pod := range g.Pods {
+		if !terminating(pod) {
+			live = append(live, pod)
+		}
+	}
+	return live
+}
+
+func (g Group) draining() bool {
+	for _, pod := range g.Pods {
+		if pod.DeletionTimestamp != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (g Group) settledExcept(victim *corev1.Pod, now time.Time) int32 {
+	n := int32(0)
+	for _, pod := range g.live() {
+		if pod != victim && g.settled(pod, now) {
+			n++
+		}
+	}
+	return n
+}
+
+// pick chooses which Pod to remove: one that is not serving (not settled)
+// before one that is, then the newest or the oldest.
+func (g Group) pick(pods []*corev1.Pod, now time.Time, newest bool) *corev1.Pod {
+	var best *corev1.Pod
+	for i := range pods {
+		pod := pods[i]
+		if newest {
+			pod = pods[len(pods)-1-i]
+		}
+		if !g.settled(pod, now) {
+			return pod
+		}
+		if best == nil {
+			best = pod
+		}
+	}
+	return best
+}
+
+// Plan chooses the next change. In order: fill any group below its replica
+// count; then roll one group at a time to the current revision by surging one
+// new Pod, waiting for it to settle and removing the oldest outdated Pod;
+// then remove surplus Pods newest first. A Pod that is not serving goes
+// before one that is. A Pod is removed only while the group keeps minServing
+// settled Pods without it, and never while another Pod of the group is still
+// draining.
+func Plan(groups []Group, revision string, now time.Time) Action {
+	for _, g := range groups {
+		if int32(len(g.live())) < g.Spec.Replicas {
+			return Action{Kind: ActionCreate, Role: g.Role, Zone: g.Zone, Reason: "BelowReplicas"}
+		}
+	}
+	for _, g := range groups {
+		live := g.live()
+		var outdated []*corev1.Pod
+		var unsettled *corev1.Pod
+		for _, pod := range live {
+			if pod.Labels[LabelRevision] != revision {
+				outdated = append(outdated, pod)
+			} else if unsettled == nil && !g.settled(pod, now) {
+				unsettled = pod
+			}
+		}
+		if len(outdated) == 0 {
+			continue
+		}
+		if unsettled != nil {
+			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Pod: unsettled, Reason: "WaitingForPodToSettle"}
+		}
+		if g.draining() {
+			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Reason: "WaitingForDrain"}
+		}
+		if int32(len(live)) <= g.Spec.Replicas && g.Spec.Replicas > 0 {
+			return Action{Kind: ActionCreate, Role: g.Role, Zone: g.Zone, Reason: "RolloutSurge"}
+		}
+		victim := g.pick(outdated, now, false)
+		if g.settledExcept(victim, now) < g.Spec.MinServing {
+			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Pod: victim, Reason: "WaitingForFloor"}
+		}
+		return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: victim, Reason: "RolloutRetire"}
+	}
+	for _, g := range groups {
+		live := g.live()
+		if int32(len(live)) <= g.Spec.Replicas {
+			continue
+		}
+		if g.draining() {
+			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Reason: "WaitingForDrain"}
+		}
+		victim := g.pick(live, now, true)
+		if g.settledExcept(victim, now) < g.Spec.MinServing {
+			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Pod: victim, Reason: "WaitingForFloor"}
+		}
+		return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: victim, Reason: "ScaleDown"}
+	}
+	return Action{Kind: ActionNone}
+}

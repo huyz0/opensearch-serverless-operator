@@ -1,0 +1,263 @@
+//go:build envtest
+
+package rust
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
+)
+
+type cluster struct {
+	t   *testing.T
+	c   client.Client
+	r   *Reconciler
+	now time.Time
+	key client.ObjectKey
+}
+
+func newCluster(t *testing.T) *cluster {
+	t.Helper()
+	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "generated-v1alpha2")}, ErrorIfCRDPathMissing: true}
+	config, err := env.Start()
+	if err != nil {
+		t.Fatalf("start API server: %v", err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := v1alpha2.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.New(config, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &cluster{t: t, c: c, now: time.Now()}
+	k.r = &Reconciler{Client: c, Secrets: c, Now: func() time.Time { return k.now }}
+	immutable := true
+	if err := c.Create(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3", Namespace: "default"}, Immutable: &immutable,
+		Data: map[string][]byte{"access-key-id": []byte("a"), "secret-access-key": []byte("b")}}); err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func (k *cluster) create(i *v1alpha2.OpenSearchServerless) {
+	k.t.Helper()
+	i.Namespace, i.UID = "default", ""
+	if err := k.c.Create(context.Background(), i); err != nil {
+		k.t.Fatalf("create instance: %v", err)
+	}
+	k.key = client.ObjectKeyFromObject(i)
+}
+
+func (k *cluster) reconcile() ctrl.Result {
+	k.t.Helper()
+	result, err := k.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: k.key})
+	if err != nil {
+		k.t.Fatalf("reconcile: %v", err)
+	}
+	return result
+}
+
+func (k *cluster) instance() *v1alpha2.OpenSearchServerless {
+	k.t.Helper()
+	var i v1alpha2.OpenSearchServerless
+	if err := k.c.Get(context.Background(), k.key, &i); err != nil {
+		k.t.Fatal(err)
+	}
+	return &i
+}
+
+func (k *cluster) pods() []corev1.Pod {
+	k.t.Helper()
+	var list corev1.PodList
+	if err := k.c.List(context.Background(), &list, client.InNamespace("default")); err != nil {
+		k.t.Fatal(err)
+	}
+	var live []corev1.Pod
+	for _, p := range list.Items {
+		if p.DeletionTimestamp == nil {
+			live = append(live, p)
+		}
+	}
+	return live
+}
+
+// readyAll marks every Pod Ready since the given time, as the kubelet would.
+func (k *cluster) readyAll(since time.Time) {
+	k.t.Helper()
+	for _, p := range k.pods() {
+		if len(p.Status.Conditions) > 0 {
+			continue
+		}
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(since)}}
+		if err := k.c.Status().Update(context.Background(), &p); err != nil {
+			k.t.Fatal(err)
+		}
+	}
+}
+
+func smallInstance() *v1alpha2.OpenSearchServerless {
+	i := testInstance()
+	i.Spec.Ingest.Zones[0].Replicas = 1
+	i.Spec.Search.Zones = []v1alpha2.Zone{{Name: "zone-a", Replicas: 2, MinServing: 1}}
+	return i
+}
+
+func TestReconcileCreatesAnInstanceAndReportsReady(t *testing.T) {
+	k := newCluster(t)
+	k.create(smallInstance())
+	for step := 0; step < 3; step++ {
+		k.reconcile()
+	}
+	if n := len(k.pods()); n != 3 {
+		t.Fatalf("%d Pods after three steps, want 3", n)
+	}
+	var cms corev1.ConfigMapList
+	if err := k.c.List(context.Background(), &cms, client.InNamespace("default")); err != nil {
+		t.Fatal(err)
+	}
+	rendered := 0
+	for _, cm := range cms.Items {
+		if strings.Contains(cm.Data["opensearch.yml"], "serverless.node.s3_bucket") {
+			rendered++
+		}
+	}
+	if rendered != 2 {
+		t.Fatalf("%d rendered ConfigMaps, want one per pool", rendered)
+	}
+	var svc corev1.Service
+	if err := k.c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "demo-transport"}, &svc); err != nil || !svc.Spec.PublishNotReadyAddresses {
+		t.Fatalf("transport Service: %v", err)
+	}
+	var pdbs policyv1.PodDisruptionBudgetList
+	if err := k.c.List(context.Background(), &pdbs, client.InNamespace("default")); err != nil || len(pdbs.Items) != 2 {
+		t.Fatalf("PDBs %d: %v", len(pdbs.Items), err)
+	}
+	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady); c == nil || c.Status != metav1.ConditionFalse {
+		t.Fatalf("Ready before any Pod is ready: %+v", c)
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.reconcile()
+	got := k.instance()
+	if c := meta.FindStatusCondition(got.Status.Conditions, ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("not Ready: %+v", got.Status.Conditions)
+	}
+	if got.Status.Search == nil || got.Status.Search.Ready != 2 || len(got.Status.Search.Zones) != 1 || got.Status.Search.Zones[0].Name != "zone-a" {
+		t.Fatalf("search status %+v", got.Status.Search)
+	}
+}
+
+func TestReconcileRollsANodeSettingChangeOnePodAtATime(t *testing.T) {
+	k := newCluster(t)
+	k.create(smallInstance())
+	for step := 0; step < 3; step++ {
+		k.reconcile()
+	}
+	k.readyAll(k.now.Add(-time.Minute))
+	k.reconcile()
+	old := k.instance().Status.Revision
+
+	i := k.instance()
+	i.Spec.NodeSettings["serverless.node.jobs"] = "6"
+	if err := k.c.Update(context.Background(), i); err != nil {
+		t.Fatal(err)
+	}
+	maxPods := 0
+	for step := 0; step < 40; step++ {
+		k.reconcile()
+		if n := len(k.pods()); n > maxPods {
+			maxPods = n
+		}
+		k.now = k.now.Add(time.Minute)
+		k.readyAll(k.now)
+		k.now = k.now.Add(time.Minute)
+	}
+	if maxPods > 4 {
+		t.Fatalf("%d Pods at once; a rollout surges one", maxPods)
+	}
+	got := k.instance()
+	if got.Status.Revision == old {
+		t.Fatal("revision did not change")
+	}
+	for _, p := range k.pods() {
+		if p.Labels[LabelRevision] != got.Status.Revision {
+			t.Fatalf("Pod %s still at %s", p.Name, p.Labels[LabelRevision])
+		}
+	}
+	if len(k.pods()) != 3 {
+		t.Fatalf("%d Pods after the rollout, want 3", len(k.pods()))
+	}
+}
+
+func TestReconcileReportsAnInvalidSpecAndCreatesNothing(t *testing.T) {
+	k := newCluster(t)
+	i := smallInstance()
+	i.Spec.NodeSettings["serverless.node.no_such_key"] = "1"
+	k.create(i)
+	k.reconcile()
+	c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady)
+	if c == nil || c.Reason != "InvalidSpec" || !strings.Contains(c.Message, "no_such_key") {
+		t.Fatalf("condition %+v", c)
+	}
+	if len(k.pods()) != 0 {
+		t.Fatal("created Pods for an invalid spec")
+	}
+}
+
+func TestReconcileRefusesAMutableCredentialsSecret(t *testing.T) {
+	k := newCluster(t)
+	if err := k.c.Create(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "mutable", Namespace: "default"},
+		Data: map[string][]byte{"access-key-id": []byte("a"), "secret-access-key": []byte("b")}}); err != nil {
+		t.Fatal(err)
+	}
+	i := smallInstance()
+	i.Spec.Store.S3.CredentialsSecretRef.Name = "mutable"
+	k.create(i)
+	k.reconcile()
+	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady); c == nil || c.Reason != "CredentialsUnavailable" {
+		t.Fatalf("condition %+v", c)
+	}
+	if len(k.pods()) != 0 {
+		t.Fatal("created Pods without pinned credentials")
+	}
+}
+
+func TestReconcileRemovesTheBudgetOfARemovedZone(t *testing.T) {
+	k := newCluster(t)
+	i := smallInstance()
+	i.Spec.Search.Zones = append(i.Spec.Search.Zones, v1alpha2.Zone{Name: "zone-c", Replicas: 0})
+	k.create(i)
+	k.reconcile()
+	var before policyv1.PodDisruptionBudgetList
+	_ = k.c.List(context.Background(), &before, client.InNamespace("default"))
+	i = k.instance()
+	i.Spec.Search.Zones = i.Spec.Search.Zones[:1]
+	if err := k.c.Update(context.Background(), i); err != nil {
+		t.Fatal(err)
+	}
+	k.reconcile()
+	var after policyv1.PodDisruptionBudgetList
+	_ = k.c.List(context.Background(), &after, client.InNamespace("default"))
+	if len(before.Items) != 3 || len(after.Items) != 2 {
+		t.Fatalf("PDBs %d then %d, want 3 then 2", len(before.Items), len(after.Items))
+	}
+}

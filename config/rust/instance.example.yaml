@@ -1,0 +1,28 @@
+# An instance over an S3-compatible store. Create the credentials Secret first,
+# immutable:
+#   kubectl -n oss-system create secret generic s3 \
+#     --from-literal=access-key-id=... --from-literal=secret-access-key=...
+#   kubectl -n oss-system patch secret s3 -p '{"immutable":true}'
+apiVersion: serverless.opensearch.org/v1alpha2
+kind: OpenSearchServerless
+metadata:
+  name: demo
+  namespace: oss-system
+spec:
+  image: registry.example/oss-node@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  store:
+    s3:
+      bucket: oss-demo
+      region: us-east-1
+      endpoint: http://rustfs.example:9000
+      credentialsSecretRef: {name: s3}
+  ingest:
+    zones: [{name: zone-a, replicas: 1, minServing: 1}]
+    resources:
+      requests: {cpu: 500m, memory: 1Gi}
+      limits: {memory: 1Gi}
+  search:
+    zones: [{name: zone-a, replicas: 2, minServing: 1}]
+    resources:
+      requests: {cpu: 500m, memory: 1Gi}
+      limits: {memory: 1Gi}

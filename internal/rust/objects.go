@@ -1,0 +1,301 @@
+package rust
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strconv"
+
+	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+
+	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
+)
+
+// Labels on every object the operator creates for an instance.
+const (
+	LabelName     = "app.kubernetes.io/name"
+	LabelInstance = "serverless.opensearch.org/instance"
+	LabelUID      = "serverless.opensearch.org/instance-uid"
+	LabelRole     = "serverless.opensearch.org/role"
+	LabelZone     = "serverless.opensearch.org/zone"
+	LabelRevision = "serverless.opensearch.org/revision"
+	nodeName      = "oss-node"
+	zoneLabel     = "topology.kubernetes.io/zone"
+	drainGrace    = int64(120)
+	uid           = int64(10001)
+)
+
+func baseLabels(instance *v1alpha2.OpenSearchServerless) map[string]string {
+	return map[string]string{LabelName: nodeName, LabelInstance: instance.Name, LabelUID: string(instance.UID)}
+}
+
+func ownerRef(instance *v1alpha2.OpenSearchServerless) metav1.OwnerReference {
+	yes := true
+	return metav1.OwnerReference{APIVersion: v1alpha2.GroupVersion.String(), Kind: "OpenSearchServerless",
+		Name: instance.Name, UID: instance.UID, Controller: &yes, BlockOwnerDeletion: &yes}
+}
+
+func objectMeta(instance *v1alpha2.OpenSearchServerless, name string, labels map[string]string) metav1.ObjectMeta {
+	all := baseLabels(instance)
+	for k, v := range labels {
+		all[k] = v
+	}
+	return metav1.ObjectMeta{Name: name, Namespace: instance.Namespace, Labels: all,
+		OwnerReferences: []metav1.OwnerReference{ownerRef(instance)}}
+}
+
+// ConfigMapName names a pool's rendered file for one revision. The ConfigMap
+// is immutable; a new revision gets a new one.
+func ConfigMapName(instance *v1alpha2.OpenSearchServerless, role, revision string) string {
+	return instance.Name + "-" + role + "-" + revision[:10]
+}
+
+// ConfigMap holds a pool's opensearch.yml for one revision.
+func ConfigMap(instance *v1alpha2.OpenSearchServerless, role, revision string) *corev1.ConfigMap {
+	immutable := true
+	return &corev1.ConfigMap{
+		ObjectMeta: objectMeta(instance, ConfigMapName(instance, role, revision), map[string]string{LabelRole: role, LabelRevision: revision}),
+		Immutable:  &immutable,
+		Data:       map[string]string{"opensearch.yml": NodeConfig(instance, role)},
+	}
+}
+
+// RoleServiceName is the client Service for a role: ingest takes writes,
+// search serves reads. Either answers any request; the node forwards.
+func RoleServiceName(instance *v1alpha2.OpenSearchServerless, role string) string {
+	return instance.Name + "-" + role
+}
+
+// PeerServiceName is the headless Service over every node's transport port.
+func PeerServiceName(instance *v1alpha2.OpenSearchServerless) string {
+	return instance.Name + "-transport"
+}
+
+func edgePorts(instance *v1alpha2.OpenSearchServerless) []corev1.ServicePort {
+	var ports []corev1.ServicePort
+	if edge := instance.Spec.Edge; edge != nil {
+		if edge.TLS != nil {
+			ports = append(ports, servicePort("https", edge.TLS.Port))
+		}
+		if edge.H2C != nil {
+			ports = append(ports, servicePort("h2c", edge.H2C.Port))
+		}
+		if edge.GRPC != nil {
+			ports = append(ports, servicePort("grpc", edge.GRPC.Port))
+		}
+		if edge.H3 != nil {
+			h3 := servicePort("h3", edge.H3.Port)
+			h3.Protocol = corev1.ProtocolUDP
+			ports = append(ports, h3)
+		}
+	}
+	return ports
+}
+
+func servicePort(name string, port int32) corev1.ServicePort {
+	return corev1.ServicePort{Name: name, Port: port, TargetPort: intstr.FromString(name), Protocol: corev1.ProtocolTCP}
+}
+
+// Services renders the role Services and the headless transport Service.
+func Services(instance *v1alpha2.OpenSearchServerless) []*corev1.Service {
+	var services []*corev1.Service
+	for _, role := range instance.Spec.Roles() {
+		selector := baseLabels(instance)
+		selector[LabelRole] = role
+		ports := append([]corev1.ServicePort{servicePort("http", httpPort)}, edgePorts(instance)...)
+		services = append(services, &corev1.Service{
+			ObjectMeta: objectMeta(instance, RoleServiceName(instance, role), map[string]string{LabelRole: role}),
+			Spec:       corev1.ServiceSpec{Selector: selector, Ports: ports},
+		})
+	}
+	services = append(services, &corev1.Service{
+		ObjectMeta: objectMeta(instance, PeerServiceName(instance), nil),
+		Spec: corev1.ServiceSpec{Selector: baseLabels(instance), ClusterIP: corev1.ClusterIPNone,
+			PublishNotReadyAddresses: true, Ports: []corev1.ServicePort{servicePort("transport", transportPort)}},
+	})
+	return services
+}
+
+// PDBName names a role/zone disruption budget.
+func PDBName(instance *v1alpha2.OpenSearchServerless, role, zone string) string {
+	return instance.Name + "-" + role + "-" + shortHash(zone)
+}
+
+// PDBs renders one budget per role and zone that keeps minServing Pods.
+func PDBs(instance *v1alpha2.OpenSearchServerless) []*policyv1.PodDisruptionBudget {
+	var pdbs []*policyv1.PodDisruptionBudget
+	for _, role := range instance.Spec.Roles() {
+		for _, zone := range instance.Spec.Pool(role).Zones {
+			selector := baseLabels(instance)
+			selector[LabelRole] = role
+			selector[LabelZone] = zone.Name
+			min := intstr.FromInt32(zone.MinServing)
+			pdbs = append(pdbs, &policyv1.PodDisruptionBudget{
+				ObjectMeta: objectMeta(instance, PDBName(instance, role, zone.Name), map[string]string{LabelRole: role, LabelZone: zone.Name}),
+				Spec:       policyv1.PodDisruptionBudgetSpec{MinAvailable: &min, Selector: &metav1.LabelSelector{MatchLabels: selector}},
+			})
+		}
+	}
+	return pdbs
+}
+
+// NodePod renders one node Pod of a role in a zone at a revision. The name
+// is generated by the API server from the prefix.
+func NodePod(instance *v1alpha2.OpenSearchServerless, role, zone, revision string) *corev1.Pod {
+	spec := &instance.Spec
+	pool := spec.Pool(role)
+	labels := map[string]string{LabelRole: role, LabelZone: zone, LabelRevision: revision}
+	m := objectMeta(instance, "", labels)
+	m.GenerateName = instance.Name + "-" + role + "-"
+	m.Annotations = map[string]string{"prometheus.io/scrape": "true", "prometheus.io/port": strconv.Itoa(httpPort), "prometheus.io/path": "/_prometheus/metrics"}
+
+	env := podEnv(spec)
+
+	pageCache := resource.NewQuantity(pageCacheBytes(pool), resource.BinarySI)
+	dataLimit := pageCache.DeepCopy()
+	dataLimit.Add(resource.MustParse("1Gi"))
+	volumes := []corev1.Volume{
+		{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: ConfigMapName(instance, role, revision)}}}},
+		{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &dataLimit}}},
+		{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+	}
+	mounts := []corev1.VolumeMount{
+		{Name: "config", MountPath: configDir, ReadOnly: true},
+		{Name: "data", MountPath: dataDir},
+		{Name: "tmp", MountPath: "/tmp"},
+	}
+	ports := []corev1.ContainerPort{
+		{Name: "http", ContainerPort: httpPort, Protocol: corev1.ProtocolTCP},
+		{Name: "transport", ContainerPort: transportPort, Protocol: corev1.ProtocolTCP},
+	}
+	if edge := spec.Edge; edge != nil {
+		if edge.TLS != nil {
+			volumes = append(volumes, secretVolume("edge-tls", edge.TLS.SecretRef.Name))
+			mounts = append(mounts, corev1.VolumeMount{Name: "edge-tls", MountPath: edgeTLSDir, ReadOnly: true})
+			if edge.TLS.ClientCASecretRef != nil {
+				volumes = append(volumes, secretVolume("edge-ca", edge.TLS.ClientCASecretRef.Name))
+				mounts = append(mounts, corev1.VolumeMount{Name: "edge-ca", MountPath: edgeCADir, ReadOnly: true})
+			}
+			ports = append(ports, corev1.ContainerPort{Name: "https", ContainerPort: edge.TLS.Port, Protocol: corev1.ProtocolTCP})
+		}
+		if edge.H2C != nil {
+			ports = append(ports, corev1.ContainerPort{Name: "h2c", ContainerPort: edge.H2C.Port, Protocol: corev1.ProtocolTCP})
+		}
+		if edge.GRPC != nil {
+			ports = append(ports, corev1.ContainerPort{Name: "grpc", ContainerPort: edge.GRPC.Port, Protocol: corev1.ProtocolTCP})
+		}
+		if edge.H3 != nil {
+			ports = append(ports, corev1.ContainerPort{Name: "h3", ContainerPort: edge.H3.Port, Protocol: corev1.ProtocolUDP})
+		}
+	}
+	for _, f := range spec.Files {
+		name := "file-" + f.Name
+		if f.SecretRef != nil {
+			volumes = append(volumes, secretVolume(name, f.SecretRef.Name))
+		} else {
+			volumes = append(volumes, corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: f.ConfigMapRef.Name}}}})
+		}
+		mounts = append(mounts, corev1.VolumeMount{Name: name, MountPath: v1alpha2.FilesDir + "/" + f.Name, ReadOnly: true})
+	}
+
+	nonRoot, escalate, readOnly := true, false, true
+	grace, user := drainGrace, uid
+	affinity := &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+		NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{
+			{Key: zoneLabel, Operator: corev1.NodeSelectorOpIn, Values: []string{zone}}}}}}}}
+	return &corev1.Pod{
+		ObjectMeta: m,
+		Spec: corev1.PodSpec{
+			RestartPolicy:                 corev1.RestartPolicyAlways,
+			TerminationGracePeriodSeconds: &grace,
+			SecurityContext:               &corev1.PodSecurityContext{RunAsNonRoot: &nonRoot, RunAsUser: &user, RunAsGroup: &user, FSGroup: &user, SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+			Affinity:                      affinity,
+			NodeSelector:                  pool.NodeSelector,
+			Tolerations:                   pool.Tolerations,
+			AutomountServiceAccountToken:  &escalate,
+			Volumes:                       volumes,
+			Containers: []corev1.Container{{
+				Name:         "oss-node",
+				Image:        spec.Image,
+				Command:      []string{nodeBinary},
+				Args:         podArgs(zone),
+				Env:          env,
+				Ports:        ports,
+				Resources:    pool.Resources,
+				VolumeMounts: mounts,
+				ReadinessProbe: &corev1.Probe{
+					ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/_serverless/ready", Port: intstr.FromInt32(httpPort)}},
+					PeriodSeconds: 5, TimeoutSeconds: 2, FailureThreshold: 1,
+				},
+				Lifecycle: &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{drainBinary}}}},
+				SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &escalate, ReadOnlyRootFilesystem: &readOnly,
+					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
+			}},
+		},
+	}
+}
+
+// podEnv is a node container's environment. The rendered file names the
+// secret values in it as ${NAME}.
+func podEnv(spec *v1alpha2.OpenSearchServerlessSpec) []corev1.EnvVar {
+	creds := spec.Store.S3.CredentialsSecretRef.Name
+	env := []corev1.EnvVar{
+		fieldEnv("POD_NAME", "metadata.name"),
+		fieldEnv("POD_IP", "status.podIP"),
+		{Name: "OPENSEARCH_PATH_CONF", Value: configDir},
+		secretEnv(envAccessKey, creds, "access-key-id"),
+		secretEnv(envSecretKey, creds, "secret-access-key"),
+	}
+	for i, key := range sortedKeys(spec.SecretSettings) {
+		ref := spec.SecretSettings[key]
+		env = append(env, secretEnv(secretSettingEnv(i), ref.SecretRef.Name, ref.Key))
+	}
+	if spec.Security != nil {
+		env = append(env, secretEnv(envAdminUser, spec.Security.AdminSecretRef.Name, "username"),
+			secretEnv(envAdminHash, spec.Security.AdminSecretRef.Name, "password-hash"))
+	}
+	return env
+}
+
+// podEnvNames is the set of names podEnv defines.
+func podEnvNames(spec *v1alpha2.OpenSearchServerlessSpec) map[string]bool {
+	names := map[string]bool{}
+	for _, e := range podEnv(spec) {
+		names[e.Name] = true
+	}
+	return names
+}
+
+func fieldEnv(name, path string) corev1.EnvVar {
+	return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: path}}}
+}
+
+func secretEnv(name, secret, key string) corev1.EnvVar {
+	return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: secret}, Key: key}}}
+}
+
+func secretVolume(name, secret string) corev1.Volume {
+	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: secret}}}
+}
+
+func shortHash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])[:8]
+}
+
+// podArgs passes the Pod-specific settings with -E. Their keys are
+// podArgSettings, in order.
+func podArgs(zone string) []string {
+	values := []string{"$(POD_NAME)", "$(POD_IP):" + strconv.Itoa(transportPort), zone}
+	args := make([]string, len(podArgSettings))
+	for i, key := range podArgSettings {
+		args[i] = "-E" + key + "=" + values[i]
+	}
+	return args
+}

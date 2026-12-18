@@ -1,0 +1,316 @@
+// Package rust reconciles v1alpha2 instances: fleets of the Rust oss-node.
+package rust
+
+import (
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
+)
+
+// Paths and ports inside a node Pod.
+const (
+	configDir     = "/etc/opensearch"
+	dataDir       = "/var/lib/serverless"
+	pageCacheDir  = dataDir + "/pages"
+	pluginsDir    = dataDir + "/plugins"
+	pluginsState  = dataDir + "/plugin-state"
+	edgeTLSDir    = "/etc/oss-edge/tls"
+	edgeCADir     = "/etc/oss-edge/ca"
+	httpPort      = 9200
+	transportPort = 9300
+	nodeBinary    = "/usr/local/bin/oss-node"
+	drainBinary   = "/usr/local/bin/oss-rust-drain"
+	minMemory     = int64(768 << 20)
+)
+
+// Environment names the rendered file refers to with ${NAME}. None starts
+// with OSS_, so the node's deprecated environment layer never reads them.
+const (
+	envAccessKey = "S3_ACCESS_KEY_ID"
+	envSecretKey = "S3_SECRET_ACCESS_KEY"
+	envAdminUser = "SECURITY_ADMIN_USER"
+	envAdminHash = "SECURITY_ADMIN_HASH"
+)
+
+var defaultPageCache = resource.MustParse("1Gi")
+
+//go:embed node_settings.txt
+var nodeSettingsTable string
+
+// knownNodeSettings is the set of node-local keys the pinned oss-node reads
+// from opensearch.yml. A serverless.node.* key outside it stops the node.
+var knownNodeSettings = func() map[string]bool {
+	known := map[string]bool{}
+	for _, line := range strings.Split(nodeSettingsTable, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") {
+			known[line] = true
+		}
+	}
+	return known
+}()
+
+// Validate reports spec errors the API server cannot check and the node would
+// stop at boot for: node setting keys the pinned oss-node does not read, a key
+// that is both a value and a group, a placeholder the Pod cannot resolve, and
+// membership keys in clusterSettings.
+func Validate(instance *v1alpha2.OpenSearchServerless) error {
+	spec := &instance.Spec
+	if spec.Membership == v1alpha2.MembershipKubernetes {
+		return fmt.Errorf("membership: kubernetes is not supported by this operator version yet")
+	}
+	if len(spec.Plugins) > 0 {
+		return fmt.Errorf("plugins: not supported by this operator version yet")
+	}
+	for _, key := range sortedKeys(spec.ClusterSettings) {
+		if strings.HasPrefix(key, "serverless.membership.") {
+			return fmt.Errorf("clusterSettings: %s follows spec.membership and cannot be set", key)
+		}
+	}
+	for _, role := range spec.Roles() {
+		pool := spec.Pool(role)
+		cpu := pool.Resources.Requests[corev1.ResourceCPU]
+		if cpu.Sign() <= 0 {
+			return fmt.Errorf("%s.resources: a CPU request is required", role)
+		}
+		memory := pool.Resources.Requests[corev1.ResourceMemory]
+		if bytes, ok := memory.AsInt64(); !ok || bytes < minMemory {
+			return fmt.Errorf("%s.resources: a memory request of at least 768Mi is required", role)
+		}
+		settings := nodeSettings(instance, role)
+		for _, key := range podArgSettings {
+			settings[key] = ""
+		}
+		keys := sortedKeys(settings)
+		env := podEnvNames(spec)
+		for i, key := range keys {
+			if strings.HasPrefix(key, "serverless.node.") && !knownNodeSettings[key] {
+				return fmt.Errorf("%s: %s is not a node setting of this oss-node; put cluster settings in clusterSettings", role, key)
+			}
+			// Sorted keys put a group's members right after the group's own key.
+			if i+1 < len(keys) && strings.HasPrefix(keys[i+1], key+".") {
+				return fmt.Errorf("%s: %s is both a value and a group of settings (%s)", role, key, keys[i+1])
+			}
+			if err := checkPlaceholders(settings[key], env); err != nil {
+				return fmt.Errorf("%s: setting %s: %w", role, key, err)
+			}
+		}
+	}
+	return nil
+}
+
+// checkPlaceholders resolves ${VAR} and ${VAR:default} the way the node does,
+// against the names the Pod's environment defines.
+func checkPlaceholders(value string, env map[string]bool) error {
+	return placeholders(value, env, 0)
+}
+
+func placeholders(value string, env map[string]bool, depth int) error {
+	if depth > 16 {
+		return fmt.Errorf("placeholders nest deeper than 16 levels")
+	}
+	rest := value
+	for {
+		at := strings.Index(rest, "${")
+		if at < 0 {
+			return nil
+		}
+		inner := rest[at+2:]
+		end := closingBrace(inner)
+		if end < 0 {
+			return fmt.Errorf("a placeholder opened by ${ is not closed")
+		}
+		name, def, hasDefault := strings.Cut(inner[:end], ":")
+		if !env[name] {
+			if !hasDefault {
+				return fmt.Errorf("the Pod defines no %s for ${%s}", name, name)
+			}
+			if err := placeholders(def, env, depth+1); err != nil {
+				return err
+			}
+		}
+		rest = inner[end+1:]
+	}
+}
+
+// closingBrace is the offset of the } that closes a placeholder whose body
+// starts inner, skipping nested placeholders in its default, or -1.
+func closingBrace(inner string) int {
+	depth := 0
+	for i := 0; i < len(inner); i++ {
+		switch {
+		case inner[i] == '$' && i+1 < len(inner) && inner[i+1] == '{':
+			depth++
+			i++
+		case inner[i] == '}' && depth == 0:
+			return i
+		case inner[i] == '}':
+			depth--
+		}
+	}
+	return -1
+}
+
+// pageCacheBytes is the size of a pool's disk page-cache tier.
+func pageCacheBytes(pool *v1alpha2.Pool) int64 {
+	size := defaultPageCache
+	if pool.PageCache != nil && pool.PageCache.Size != nil {
+		size = *pool.PageCache.Size
+	}
+	bytes, _ := size.AsInt64()
+	return bytes
+}
+
+// memoryBytes is the node's memory budget: 75% of the Pod's memory request.
+func memoryBytes(pool *v1alpha2.Pool) int64 {
+	memory := pool.Resources.Requests[corev1.ResourceMemory]
+	bytes, _ := memory.AsInt64()
+	return bytes - bytes/4
+}
+
+// secretSettingEnv names the environment variable that carries a secret setting.
+func secretSettingEnv(index int) string { return "SECRET_SETTING_" + strconv.Itoa(index) }
+
+// nodeSettings is a pool's opensearch.yml as a map. Values the operator owns
+// are set last, so they win if the same key appears twice. Pod-specific values
+// (node.name, the advertise address and the zone) are passed with -E instead,
+// and included here only so Validate sees every key the node will.
+func nodeSettings(instance *v1alpha2.OpenSearchServerless, role string) map[string]string {
+	spec := &instance.Spec
+	pool := spec.Pool(role)
+	settings := map[string]string{}
+	for k, v := range spec.NodeSettings {
+		settings[k] = v
+	}
+	for k, v := range pool.NodeSettings {
+		settings[k] = v
+	}
+	for i, key := range sortedKeys(spec.SecretSettings) {
+		settings[key] = "${" + secretSettingEnv(i) + "}"
+	}
+	s3 := spec.Store.S3
+	owned := map[string]string{
+		"cluster.name":                     instance.Name,
+		"serverless.node.roles":            role,
+		"serverless.node.base":             string(instance.UID) + "/",
+		"serverless.node.http_addr":        "0.0.0.0:" + strconv.Itoa(httpPort),
+		"serverless.node.transport_addr":   "0.0.0.0:" + strconv.Itoa(transportPort),
+		"serverless.node.store":            "s3",
+		"serverless.node.s3_endpoint":      s3.Endpoint,
+		"serverless.node.s3_bucket":        s3.Bucket,
+		"serverless.node.s3_region":        s3.Region,
+		"serverless.node.s3_access_key":    "${" + envAccessKey + "}",
+		"serverless.node.s3_secret_key":    "${" + envSecretKey + "}",
+		"serverless.node.memory_bytes":     strconv.FormatInt(memoryBytes(pool), 10),
+		"serverless.node.page_cache_dir":   pageCacheDir,
+		"serverless.node.page_cache_bytes": strconv.FormatInt(pageCacheBytes(pool), 10),
+	}
+	if edge := spec.Edge; edge != nil {
+		if edge.TLS != nil {
+			owned["serverless.node.edge_tls_addr"] = "0.0.0.0:" + strconv.Itoa(int(edge.TLS.Port))
+			owned["serverless.node.edge_tls_cert"] = edgeTLSDir + "/tls.crt"
+			owned["serverless.node.edge_tls_key"] = edgeTLSDir + "/tls.key"
+			if edge.TLS.ClientCASecretRef != nil {
+				owned["serverless.node.edge_tls_client_ca"] = edgeCADir + "/ca.crt"
+			}
+		}
+		if edge.H2C != nil {
+			owned["serverless.node.edge_h2c_addr"] = "0.0.0.0:" + strconv.Itoa(int(edge.H2C.Port))
+		}
+		if edge.GRPC != nil {
+			owned["serverless.node.edge_grpc_addr"] = "0.0.0.0:" + strconv.Itoa(int(edge.GRPC.Port))
+		}
+		if edge.H3 != nil {
+			owned["serverless.node.edge_h3_addr"] = "0.0.0.0:" + strconv.Itoa(int(edge.H3.Port))
+		}
+	}
+	if spec.Security != nil {
+		owned["serverless.node.security"] = "true"
+		owned["serverless.node.security_admin_user"] = "${" + envAdminUser + "}"
+		owned["serverless.node.security_admin_hash"] = "${" + envAdminHash + "}"
+	}
+	if len(spec.Plugins) > 0 {
+		owned["serverless.node.plugins_dir"] = pluginsDir
+		owned["serverless.node.plugins_state_dir"] = pluginsState
+	}
+	for k, v := range owned {
+		settings[k] = v
+	}
+	return settings
+}
+
+// podArgSettings are the settings each Pod passes with -E.
+var podArgSettings = []string{"node.name", "serverless.node.advertise_addr", "node.attr.zone"}
+
+// NodeConfig renders a pool's opensearch.yml.
+func NodeConfig(instance *v1alpha2.OpenSearchServerless, role string) string {
+	settings := nodeSettings(instance, role)
+	var b strings.Builder
+	b.WriteString("# Rendered by the OpenSearch Serverless operator. Do not edit.\n")
+	for _, key := range sortedKeys(settings) {
+		fmt.Fprintf(&b, "%s: %s\n", key, strconv.Quote(settings[key]))
+	}
+	return b.String()
+}
+
+// Revision hashes everything that is fixed when a Pod starts: the image, each
+// pool's rendered file and Pod template inputs, and the pinned credentials.
+// Cluster settings and replica counts are not part of it.
+func Revision(instance *v1alpha2.OpenSearchServerless, credentialsUID string) string {
+	h := sha256.New()
+	write := func(parts ...string) {
+		for _, p := range parts {
+			h.Write([]byte(p))
+			h.Write([]byte{0})
+		}
+	}
+	spec := &instance.Spec
+	write("v1", spec.Image, credentialsUID, spec.Membership)
+	for _, role := range spec.Roles() {
+		pool := spec.Pool(role)
+		write("pool", role, NodeConfig(instance, role), pool.Resources.String())
+		write(fmt.Sprint(sortedKeys(pool.NodeSelector)), fmt.Sprint(pool.NodeSelector), fmt.Sprint(pool.Tolerations))
+	}
+	for i, key := range sortedKeys(spec.SecretSettings) {
+		ref := spec.SecretSettings[key]
+		write("secret", strconv.Itoa(i), key, ref.SecretRef.Name, ref.Key)
+	}
+	for _, f := range spec.Files {
+		write("file", f.Name, refName(f.SecretRef), refName(f.ConfigMapRef))
+	}
+	if spec.Edge != nil && spec.Edge.TLS != nil {
+		write("tls", spec.Edge.TLS.SecretRef.Name, refName(spec.Edge.TLS.ClientCASecretRef))
+	}
+	if spec.Security != nil {
+		write("security", spec.Security.AdminSecretRef.Name)
+	}
+	for _, p := range spec.Plugins {
+		write("plugin", p.Name, p.Image)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+func refName(ref *v1alpha2.LocalReference) string {
+	if ref == nil {
+		return ""
+	}
+	return ref.Name
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
