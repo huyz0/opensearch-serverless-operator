@@ -196,13 +196,15 @@ func (g Group) pick(pods []*corev1.Pod, now time.Time, newest bool) *corev1.Pod 
 }
 
 // Plan chooses the next change. In order: fill any group below its replica
-// count; then roll one group at a time to the current revision by surging one
-// new Pod, waiting for it to settle and removing the oldest outdated Pod;
-// then remove surplus Pods newest first. A Pod that is not serving goes
-// before one that is. A Pod is removed only while the group keeps minServing
-// settled Pods without it, and never while another Pod of the group is still
-// draining. A rollout moves to the next group only once the groups before it
-// have finished draining. A group whose new Pod cannot be scheduled, such as
+// count; then roll groups to the current revision by surging one new Pod,
+// waiting for it to settle and removing the oldest outdated Pod; then remove
+// surplus Pods newest first. A Pod that is not serving goes before one that
+// is. A Pod is removed only while the group keeps minServing settled Pods
+// without it, and never while another Pod of the group is still draining.
+// Ingest groups roll one at a time and first, and the search groups start
+// only once no writer is draining; search groups then roll side by side,
+// each with at most one Pod in flight, so a pass makes the first change any
+// of them is ready for. A group whose new Pod cannot be scheduled, such as
 // one in a zone with no node left, does not hold the groups after it: that
 // Pod takes nothing away, and the group continues once it schedules. While
 // it waits, the group removes outdated Pods that serve nothing and keeps its
@@ -223,6 +225,7 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 		}
 	}
 	var drainingGroup *Group
+	var waiting *Action
 	stuck := map[int]bool{}
 	for i, g := range groups {
 		live := g.live()
@@ -235,46 +238,34 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 				unsettled = pod
 			}
 		}
+		// Readers own nothing, so search groups roll side by side, each
+		// under its own floor and drain rule; writers hand shards off when
+		// they drain, so ingest groups roll one Pod at a time, first.
+		parallel := g.Role == v1alpha2.RoleSearch
 		if len(outdated) == 0 {
-			if drainingGroup == nil && g.draining(now) {
+			if !parallel && drainingGroup == nil && g.draining(now) {
 				drainingGroup = &groups[i]
 			}
 			continue
 		}
 		if drainingGroup != nil {
-			// One Pod at a time across the instance: the group before this
-			// one finishes draining its last outdated Pod first.
+			// A writer is still draining its last outdated Pod.
 			return Action{Kind: ActionWait, Role: drainingGroup.Role, Zone: drainingGroup.Zone, Reason: "WaitingForDrain"}
 		}
-		if unsettled != nil {
-			if unschedulable(unsettled) {
-				// No node can take the new Pod. Its group keeps the drain
-				// rule, lets an outdated Pod that serves nothing go, and
-				// otherwise stands aside, surge and all, until one can.
-				if g.draining(now) {
-					return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Reason: "WaitingForDrain"}
-				}
-				for _, pod := range outdated {
-					if _, ready := readySince(pod); !ready {
-						return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: pod, Reason: "RetireUnserving"}
-					}
-				}
-				stuck[i] = true
-				continue
-			}
-			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Pod: unsettled, Reason: "WaitingForPodToSettle"}
+		action, isStuck := g.rollStep(live, outdated, unsettled, now)
+		if isStuck {
+			stuck[i] = true
+			continue
 		}
-		if g.draining(now) {
-			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Reason: "WaitingForDrain"}
+		if !parallel || action.Kind != ActionWait {
+			return action
 		}
-		if int32(len(live)) <= g.Spec.Replicas && g.Spec.Replicas > 0 {
-			return Action{Kind: ActionCreate, Role: g.Role, Zone: g.Zone, Reason: "RolloutSurge"}
+		if waiting == nil {
+			waiting = &action
 		}
-		victim := g.pick(outdated, now, false)
-		if g.settledExcept(victim, now) < g.Spec.MinServing {
-			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Pod: victim, Reason: "WaitingForFloor"}
-		}
-		return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: victim, Reason: "RolloutRetire"}
+	}
+	if waiting != nil {
+		return *waiting
 	}
 	for i, g := range groups {
 		live := g.live()
@@ -291,4 +282,37 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 		return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: victim, Reason: "ScaleDown"}
 	}
 	return Action{Kind: ActionNone}
+}
+
+// rollStep is a group's next rollout step: wait for its surge Pod to
+// settle, wait for a drain, surge one Pod, or retire the oldest outdated one
+// within the floor. stuck reports a group whose new Pod cannot be scheduled
+// and that has nothing to do until it can: it keeps the drain rule, lets an
+// outdated Pod that serves nothing go, and otherwise stands aside.
+func (g Group) rollStep(live, outdated []*corev1.Pod, unsettled *corev1.Pod, now time.Time) (action Action, stuck bool) {
+	if unsettled != nil {
+		if unschedulable(unsettled) {
+			if g.draining(now) {
+				return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Reason: "WaitingForDrain"}, false
+			}
+			for _, pod := range outdated {
+				if _, ready := readySince(pod); !ready {
+					return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: pod, Reason: "RetireUnserving"}, false
+				}
+			}
+			return Action{}, true
+		}
+		return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Pod: unsettled, Reason: "WaitingForPodToSettle"}, false
+	}
+	if g.draining(now) {
+		return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Reason: "WaitingForDrain"}, false
+	}
+	if int32(len(live)) <= g.Spec.Replicas && g.Spec.Replicas > 0 {
+		return Action{Kind: ActionCreate, Role: g.Role, Zone: g.Zone, Reason: "RolloutSurge"}, false
+	}
+	victim := g.pick(outdated, now, false)
+	if g.settledExcept(victim, now) < g.Spec.MinServing {
+		return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Pod: victim, Reason: "WaitingForFloor"}, false
+	}
+	return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: victim, Reason: "RolloutRetire"}, false
 }

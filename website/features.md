@@ -17,7 +17,8 @@ and a group finishes draining before the next one starts.
   roll Pods; removing a key resets it.
 - `files` mounts Secrets and ConfigMaps under `/etc/oss-files/<name>`.
 - Any change to the node's file, image or pinned Secrets makes a new
-  revision and replaces Pods one at a time.
+  revision and replaces Pods: writers one at a time, then each search zone
+  side by side with one Pod in flight.
 
 ## Node features
 

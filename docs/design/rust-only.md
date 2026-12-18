@@ -189,8 +189,11 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
 - **Zones.** Each zone in a pool is a group with its own replicas and
   `minServing` floor, a zonal PDB and hard zone affinity, as in v1alpha1. The
   node is told its zone with `node.attr.zone`.
-- **Rollouts.** A new revision is rolled out one Pod at a time across the
-  whole instance: ingest pool first, then search, zone by zone. For each
+- **Rollouts.** A new revision is rolled out ingest pool first, one Pod at a
+  time across its zones, because a draining writer hands its shards off.
+  Once no writer is draining, the search zones roll side by side, each with
+  one Pod in flight under its own floor and drain rule: readers own nothing.
+  For each
   replacement the operator creates one surge Pod of the new revision. It waits
   until that Pod has been Ready for `minReadySeconds` (30 by default, to cover
   the node's slow-start ramp), then deletes the oldest Pod of the old revision.
@@ -409,8 +412,9 @@ controller checks for keys that are both a value and a group and for bad
   A revision per pool would cut the churn.
 - `$(POD_IP):9300` is malformed on IPv6 clusters.
 - An `InvalidSpec` pass leaves the pool counts and `Progressing` as they were.
-- Rollouts go one Pod at a time across the instance; hundreds of Pods take
-  hours. Parallel zones within the floor would be the first step.
+- Rollouts went one Pod at a time across the instance. Search zones now
+  roll side by side (see Rollout speed); a zone of hundreds of readers still
+  takes hours.
 
 ### Security follow-ups (slice 5a review)
 
@@ -508,3 +512,22 @@ trusted the cache once 30 s had passed after its own change, could create a
 Pod twice behind a stalled watch; the direct re-plan above replaced it. Both
 also found the name-label selector could hide a relabelled Pod from the cache
 but not from direct reads; both readers now select on the instance label.
+
+## Rollout speed
+
+A rollout replaced one Pod at a time across the whole instance, so its
+length was the sum of every Pod's boot, `minReadySeconds` and drain. Search
+zones now roll side by side: a pass makes the first change any search zone
+is ready for and waits only when every one of them is waiting. Ingest keeps
+rolling one Pod at a time and first, and the search zones start only once no
+writer is draining. Each zone keeps its surge-then-retire order, its
+`minServing` floor and its one-drain rule, so no zone has fewer settled Pods
+than before; a zone with no schedulable node stands aside as before.
+
+Decision (two independent reviews, both chose this over keeping rollouts
+serial or adding a surge field now): readers hold no shards, so parallel
+reader drains move no data and the S3 requests of warming new readers are
+the same in total, only sooner. A per-pool `maxSurge` for search, which a
+zone of hundreds of readers needs, is the next step; it is a setting with a
+measured downside (many cold readers at once, a burst of GETs) and waits for
+a measurement of this change on a real cluster.

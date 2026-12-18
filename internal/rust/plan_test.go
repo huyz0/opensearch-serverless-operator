@@ -225,3 +225,39 @@ func TestPlanWaitsForADrainUntilAMinutePastItsDeadline(t *testing.T) {
 	got := plan(i, slow, pod("s1", "search", "a", "new", 3, 4), pod("s2", "search", "a", "new", 5, 6))
 	expect(t, got, ActionWait, "WaitingForDrain", "")
 }
+
+func TestPlanRollsSearchZonesSideBySide(t *testing.T) {
+	i := planInstance(map[string]map[string]v1alpha2.Zone{"search": {"a": {Replicas: 1, MinServing: 1}, "b": {Replicas: 1, MinServing: 1}}})
+	oldA, oldB := pod("oldA", "search", "a", "old", 1, 2), pod("oldB", "search", "b", "old", 1, 2)
+	// Zone a's surge Pod is settling: zone b surges meanwhile.
+	got := plan(i, oldA, oldB, justReady(pod("newA", "search", "a", "new", 50, 51)))
+	expect(t, got, ActionCreate, "RolloutSurge", "")
+	if got.Zone != "b" {
+		t.Fatalf("surged in %s", got.Zone)
+	}
+	// Zone a drains its retired Pod: zone b retires its own.
+	got = plan(i, deleting(oldA), pod("newA", "search", "a", "new", 50, 51), oldB, pod("newB", "search", "b", "new", 50, 51))
+	expect(t, got, ActionDelete, "RolloutRetire", "oldB")
+	// Both busy: the pass waits on the first group still rolling.
+	got = plan(i, pod("oldA", "search", "a", "old", 1, 2), justReady(pod("newA", "search", "a", "new", 50, 51)), oldB, justReady(pod("newB", "search", "b", "new", 50, 51)))
+	expect(t, got, ActionWait, "WaitingForPodToSettle", "newA")
+}
+
+func TestPlanKeepsEachSearchZoneAtItsFloor(t *testing.T) {
+	i := planInstance(map[string]map[string]v1alpha2.Zone{"search": {"a": {Replicas: 1, MinServing: 1}, "b": {Replicas: 1, MinServing: 1}}})
+	// Zone a holds two Pods but only the outdated one serves: it waits at its
+	// floor, and zone b still moves.
+	got := plan(i, pod("oldA", "search", "a", "old", 1, 2), pod("newA", "search", "a", "new", 50, -1), pod("oldB", "search", "b", "old", 1, 2))
+	expect(t, got, ActionCreate, "RolloutSurge", "")
+	if got.Zone != "b" {
+		t.Fatalf("acted in %s", got.Zone)
+	}
+}
+
+func TestPlanRollsIngestZonesOneAtATime(t *testing.T) {
+	i := planInstance(map[string]map[string]v1alpha2.Zone{"ingest": {"a": {Replicas: 1, MinServing: 1}, "b": {Replicas: 1, MinServing: 1}},
+		"search": {"a": {Replicas: 1, MinServing: 1}}})
+	got := plan(i, pod("oldA", "ingest", "a", "old", 1, 2), justReady(pod("newA", "ingest", "a", "new", 50, 51)),
+		pod("oldB", "ingest", "b", "old", 1, 2), pod("s1", "search", "a", "old", 1, 2))
+	expect(t, got, ActionWait, "WaitingForPodToSettle", "newA")
+}
