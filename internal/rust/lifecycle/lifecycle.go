@@ -8,6 +8,10 @@ const (
 	Binary = "/usr/local/bin/oss-rust-drain"
 	// Ready makes the helper the readiness probe.
 	Ready = "ready"
+	// Live makes the helper the startup and liveness probe: it passes on any
+	// answer from the node's HTTP listener, whatever the status, and fails
+	// only when the node does not answer in time.
+	Live = "live"
 	// Drain drains the node; the helper also drains with no argument.
 	Drain = "drain"
 	// Copy copies a file, or a directory tree of regular files, into a

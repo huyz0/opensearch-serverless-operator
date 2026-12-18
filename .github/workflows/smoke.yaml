@@ -2,7 +2,10 @@ name: Smoke
 
 # Boots the operator and one Rust instance on kind, against RustFS and an
 # oss-node built from huyz0/opensearch-serverless, then writes and searches
-# (tools/smoke.sh). Building oss-node takes most of the run, so this runs on
+# (tools/smoke.sh), then runs the failure scenarios in test/e2e on a second
+# instance with Chaos Mesh: Pods, containers and processes killed or frozen,
+# owned objects deleted, the store and the transport partitioned, a node and
+# a zone lost. Building oss-node takes most of the run, so this runs on
 # main, nightly and by hand, and on a pull request only when it changes what
 # the smoke runs: the controller, the API, the images, the manifests or the
 # smoke itself.
@@ -13,6 +16,7 @@ on:
     paths:
       - .github/workflows/smoke.yaml
       - tools/smoke.sh
+      - test/e2e/**
       - api/**
       - internal/**
       - cmd/**
@@ -45,6 +49,7 @@ env:
   REGISTRY_IMAGE: docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
   RUSTFS_IMAGE: docker.io/rustfs/rustfs:1.0.0@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff
   RUST_BASE: docker.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+  CHAOS_MESH_CHART: "2.8.10"
   NODE_FEATURES: reader,writer,coordinator
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -57,7 +62,7 @@ env:
 jobs:
   smoke:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -98,8 +103,10 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
           docker run -d --restart=always --name kind-registry -p 127.0.0.1:5001:5000 "$REGISTRY_IMAGE"
-          # The zone label is what the instance's zone-a pools select.
-          "$RUNNER_TEMP/kind" create cluster --wait 120s --config - <<'EOF'
+          # Two zones: two zone-a workers, so a lost node's Pods have
+          # somewhere to go, and one zone-b worker to lose a zone. The
+          # control plane maps the chaos suite's NodePorts to the runner.
+          "$RUNNER_TEMP/kind" create cluster --wait 180s --config - <<'EOF'
           kind: Cluster
           apiVersion: kind.x-k8s.io/v1alpha4
           containerdConfigPatches:
@@ -108,8 +115,15 @@ jobs:
                 config_path = "/etc/containerd/certs.d"
           nodes:
             - role: control-plane
-              labels:
-                topology.kubernetes.io/zone: zone-a
+              extraPortMappings:
+                - {containerPort: 30920, hostPort: 30920, listenAddress: 127.0.0.1}
+                - {containerPort: 30921, hostPort: 30921, listenAddress: 127.0.0.1}
+            - role: worker
+              labels: {topology.kubernetes.io/zone: zone-a}
+            - role: worker
+              labels: {topology.kubernetes.io/zone: zone-a}
+            - role: worker
+              labels: {topology.kubernetes.io/zone: zone-b}
           EOF
           for node in $("$RUNNER_TEMP/kind" get nodes); do
             docker exec "$node" mkdir -p /etc/containerd/certs.d/localhost:5001
@@ -130,8 +144,13 @@ jobs:
             sleep 1
           done
           [ "$code" = 200 ] || { docker logs rustfs; echo "could not create the bucket: $code"; exit 1; }
+          code=$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --aws-sigv4 aws:amz:us-east-1:s3 --user "$S3_ACCESS_KEY:$S3_SECRET_KEY" \
+            -X PUT "http://127.0.0.1:9000/chaos")
+          [ "$code" = 200 ] || { echo "could not create the chaos bucket: $code"; exit 1; }
           rustfs_ip=$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").IPAddress}}' rustfs)
           echo "S3_ENDPOINT=http://$rustfs_ip:9000" >> "$GITHUB_ENV"
+          echo "RUSTFS_IP=$rustfs_ip" >> "$GITHUB_ENV"
 
       - name: Build and push the images
         run: |
@@ -150,6 +169,34 @@ jobs:
 
       - name: Boot an instance, write and search
         run: tools/smoke.sh
+
+      - name: Install Chaos Mesh
+        run: |
+          kubectl -n oss-system delete oss smoke --wait=true --timeout=180s
+          # The scenarios stop workers. What runs the test, the operator,
+          # cluster DNS and the Chaos Mesh controller, stays on the control
+          # plane, so a stopped worker takes down only instance Pods.
+          on_control_plane='{"spec":{"template":{"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":""},"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]}}}}'
+          kubectl -n oss-system patch deploy oss-operator --type merge -p "$on_control_plane"
+          kubectl -n kube-system patch deploy coredns --type merge -p "$on_control_plane"
+          kubectl -n oss-system rollout status deploy/oss-operator --timeout=180s
+          kubectl -n kube-system rollout status deploy/coredns --timeout=180s
+          helm repo add chaos-mesh https://charts.chaos-mesh.org
+          helm install chaos-mesh chaos-mesh/chaos-mesh --version "$CHAOS_MESH_CHART" \
+            --namespace chaos-mesh --create-namespace \
+            --set chaosDaemon.runtime=containerd \
+            --set chaosDaemon.socketPath=/run/containerd/containerd.sock \
+            --set dashboard.create=false --set dnsServer.create=false \
+            --set-json 'controllerManager.nodeSelector={"node-role.kubernetes.io/control-plane":""}' \
+            --set-json 'controllerManager.tolerations=[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]' \
+            --wait --timeout 8m
+
+      - name: Failure scenarios
+        env:
+          KIND_CLUSTER: kind
+          RUSTFS_CONTAINER: rustfs
+          CHAOS_BUCKET: chaos
+        run: go test -tags e2e -count=1 -timeout 110m -v ./test/e2e
 
       - name: RustFS log
         if: failure()

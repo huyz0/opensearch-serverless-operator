@@ -403,8 +403,8 @@ controller checks for keys that are both a value and a group and for bad
   `nodeSettings` pass the API and the operator, and stop the node at boot.
   Pin a table of the node's registered keys the way `node_settings.txt` pins
   its node keys.
-- A Pod stuck terminating (a lost node, a finalizer) holds the rollout at
-  `WaitingForDrain`. Consider a bound after the grace period.
+- A Pod stuck terminating (a lost node, a finalizer) held the rollout at
+  `WaitingForDrain`. Fixed: see Failure handling.
 - One revision covers the whole instance, so a change to one pool rolls both.
   A revision per pool would cut the churn.
 - `$(POD_IP):9300` is malformed on IPv6 clusters.
@@ -427,3 +427,43 @@ controller checks for keys that are both a value and a group and for bad
   would not help while both run in one container.
 - `status.credentialsUID` records only the S3 Secret; the admin pin shows
   only through `status.revision`.
+
+## Failure handling
+
+Each row is a failure, what the operator does, and the test that proves it.
+`envtest` tests are in `internal/rust`; `e2e` scenarios run on the two-zone
+kind cluster in `smoke.yaml` with Chaos Mesh, with a writer running and every
+acknowledged write checked at the end.
+
+| Failure | Behaviour | Proof |
+|---|---|---|
+| Pod killed, container killed | Kubelet restarts a killed container; the operator recreates a deleted Pod | e2e 1-3 |
+| Node process frozen or silent | `oss-rust-drain live` fails after 12 x 10 s; the kill gets a 10 s grace because a silent node cannot drain | e2e 4, `TestANodeThatStopsAnsweringIsRestarted` |
+| Owned objects or the operator deleted | Recreated on the next pass; an edited Service selector is put back | e2e 5, `TestReconcileRecreatesWhatSomeoneDeleted` |
+| Operator killed mid-rollout | The plan is recomputed from Pods and the revision; the roll finishes | e2e 6, `TestReconcileRollsPastAPodLostWithItsNodeAcrossAnOperatorRestart` |
+| Store unreachable, peers partitioned | No restarts (liveness passes on any HTTP answer, 503 included); writes resume | e2e 7-8 |
+| Worker node lost or frozen | Pods leave after 60 s (`not-ready`/`unreachable` tolerations); a Pod still terminating a minute past its deadline is lost and no longer holds a drain or a roll | e2e 9-10, `TestPlanWaitsForADrainUntilAMinutePastItsDeadline` |
+| Zone lost | The unschedulable group is skipped (and its outdated unready Pods retired) while the other groups roll; no create/delete churn in the dead zone; status names the zone | e2e 11, `TestReconcileRollsTheLiveZoneWhileAnotherHasNoNode`, `TestPlanSettlesADeadZoneWithoutChurn` |
+| Pod cannot start (image, Secret, scheduling) | Status gives the reason, cleaned and capped at 300 bytes | `TestCrashingReportsWhyAPodCannotStart` |
+
+Decisions (two independent reviews each):
+
+- Liveness at 10 s x 12 rather than x 6: a store outage makes every node
+  answer 503, never silence, but a slow REST pool under an outage must not
+  restart the fleet. Both reviews agreed.
+- Lost after one minute past the deletion deadline, not at once: a slow drain
+  is not a dead node. Both reviews agreed.
+- The new probe needs the `live` helper in the node image. Reviewer A wanted
+  a gate refusing an old image; reviewer B accepted documenting the order; a
+  third review sided with B (2-1): upgrade the node image before the
+  operator, as `runtime/README.md` says.
+
+Follow-ups:
+
+- The node answers `/_serverless/ready` from the REST worker pool, so a
+  saturated pool looks silent. A probe port outside the pool would separate
+  overload from a hang.
+- A partitioned-but-alive writer next to its replacement (two writers on one
+  log) is fenced by conditional create in the node; no e2e scenario drives it.
+- Slow store (latency, not loss), CPU and memory stress (StressChaos), and an
+  operator plus node image upgrade under load are not yet scenarios.

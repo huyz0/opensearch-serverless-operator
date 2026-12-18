@@ -280,9 +280,14 @@ func NodeConfig(instance *v1alpha2.OpenSearchServerless, role string) string {
 	return b.String()
 }
 
+// podTemplateVersion is raised when NodePod changes for every instance.
+const podTemplateVersion = "v2"
+
 // Revision hashes everything that is fixed when a Pod starts: the image, each
 // pool's rendered file and Pod template inputs, and the pinned credentials.
-// Cluster settings and replica counts are not part of it.
+// Cluster settings and replica counts are not part of it. The leading
+// template version changes when NodePod changes what every Pod gets, such as
+// a new probe, so running Pods roll onto it.
 func Revision(instance *v1alpha2.OpenSearchServerless, credentialsUID string) string {
 	h := sha256.New()
 	write := func(parts ...string) {
@@ -292,7 +297,7 @@ func Revision(instance *v1alpha2.OpenSearchServerless, credentialsUID string) st
 		}
 	}
 	spec := &instance.Spec
-	write("v1", spec.Image, credentialsUID, spec.Membership)
+	write(podTemplateVersion, spec.Image, credentialsUID, spec.Membership)
 	if spec.Membership == v1alpha2.MembershipKubernetes && instance.Status.Membership == spec.Membership {
 		write("membership-persisted")
 	}
