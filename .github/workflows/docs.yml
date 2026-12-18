@@ -1,28 +1,22 @@
+# Builds the documentation site (site/, Docusaurus) and checks it on pull
+# requests; publishes it to GitHub Pages from main.
 name: Documentation
 
 on:
   pull_request:
     paths:
-      - 'website/**'
+      - 'site/**'
       - 'docs/**'
-      - 'config/**'
+      - 'config/rust/README.md'
       - 'runtime/README.md'
-      - 'skills/opensearch-operator-dev/SKILL.md'
-      - 'tools/docs_site.py'
-      - 'mkdocs.yml'
-      - 'requirements-docs.txt'
       - '.github/workflows/docs.yml'
   push:
     branches: [main]
     paths:
-      - 'website/**'
+      - 'site/**'
       - 'docs/**'
-      - 'config/**'
+      - 'config/rust/README.md'
       - 'runtime/README.md'
-      - 'skills/opensearch-operator-dev/SKILL.md'
-      - 'tools/docs_site.py'
-      - 'mkdocs.yml'
-      - 'requirements-docs.txt'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -32,22 +26,21 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-node@v5
         with:
-          python-version: '3.13'
-          cache: pip
-          cache-dependency-path: requirements-docs.txt
-      - name: Build and validate documentation
-        run: |
-          python -m pip install -r requirements-docs.txt
-          python -m mkdocs build --strict
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Build and check the site
+        run: site/build.sh
       - name: Upload GitHub Pages artifact
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v4
         with:
-          path: site
+          path: site/book
 
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

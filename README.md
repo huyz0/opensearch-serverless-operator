@@ -23,9 +23,11 @@ and bucket it needs. CI runs it on kind with RustFS (`.github/workflows/smoke.ya
 
 ## Preview the documentation site
 
+The site is Docusaurus, in `site/`. It needs Node.js 22 or later.
+
 ```sh
-python -m pip install -r requirements-docs.txt
-python -m mkdocs build --strict
+site/build.sh                 # build into site/book and check links and reading paths
+cd site && npm start          # live preview
 ```
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
