@@ -28,7 +28,7 @@ func testInstance() *v1alpha2.OpenSearchServerless {
 			Membership: v1alpha2.MembershipS3Lease,
 			Store: v1alpha2.Store{S3: v1alpha2.S3Store{Bucket: "bucket", Region: "us-east-1", Endpoint: "http://rustfs:9000",
 				CredentialsSecretRef: v1alpha2.LocalReference{Name: "s3"}}},
-			NodeSettings: v1alpha2.NodeSettings{"serverless.node.jobs": "4"},
+			NodeSettings: v1alpha2.NodeSettings{"serverless.node.edge_threads": "4"},
 			Ingest:       pool("zone-a", "2Gi"),
 			Search:       pool("zone-b", "1Gi"),
 		},
@@ -55,7 +55,7 @@ func fileSettings(t *testing.T, text string) map[string]string {
 func TestNodeConfigRendersOwnedAndDerivedKeys(t *testing.T) {
 	i := testInstance()
 	i.Spec.NodeSettings["http.max_content_length"] = "100mb"
-	i.Spec.Search.NodeSettings = v1alpha2.NodeSettings{"serverless.node.jobs": "8"}
+	i.Spec.Search.NodeSettings = v1alpha2.NodeSettings{"serverless.node.edge_threads": "8"}
 	i.Spec.SecretSettings = v1alpha2.SecretSettings{"serverless.node.security_ldap_bind_password": {SecretRef: v1alpha2.LocalReference{Name: "ldap"}, Key: "pw"}}
 	size := resource.MustParse("4Gi")
 	i.Spec.Search.PageCache = &v1alpha2.PageCache{Size: &size}
@@ -66,7 +66,7 @@ func TestNodeConfigRendersOwnedAndDerivedKeys(t *testing.T) {
 		"cluster.name": "demo", "serverless.node.roles": "ingest", "serverless.node.base": "uid-1/",
 		"serverless.node.store": "s3", "serverless.node.s3_bucket": "bucket", "serverless.node.s3_access_key": "${S3_ACCESS_KEY_ID}",
 		"serverless.node.memory_bytes": "1610612736", "serverless.node.page_cache_bytes": "1073741824",
-		"serverless.node.jobs": "4", "http.max_content_length": "100mb",
+		"serverless.node.edge_threads": "4", "http.max_content_length": "100mb",
 		"serverless.node.security_ldap_bind_password": "${SECRET_SETTING_0}",
 		"serverless.node.edge_tls_addr":               "0.0.0.0:9443", "serverless.node.edge_h3_addr": "0.0.0.0:9443",
 	}
@@ -75,7 +75,7 @@ func TestNodeConfigRendersOwnedAndDerivedKeys(t *testing.T) {
 			t.Errorf("ingest %s = %q, want %q", k, ingest[k], v)
 		}
 	}
-	if search["serverless.node.roles"] != "search" || search["serverless.node.jobs"] != "8" ||
+	if search["serverless.node.roles"] != "search" || search["serverless.node.edge_threads"] != "8" ||
 		search["serverless.node.page_cache_bytes"] != "4294967296" || search["serverless.node.memory_bytes"] != "805306368" {
 		t.Errorf("search pool overrides not rendered: %v", search)
 	}
@@ -151,7 +151,7 @@ func TestOwnedNodeKeysAreNodeSettings(t *testing.T) {
 		if strings.HasPrefix(key, "serverless.node.") && !knownNodeSettings[key] {
 			t.Errorf("rendered %s is not a node setting", key)
 		}
-		if key != "serverless.node.jobs" && !owned[key] {
+		if key != "serverless.node.edge_threads" && !owned[key] {
 			t.Errorf("rendered %s is not refused to users", key)
 		}
 	}
@@ -207,7 +207,7 @@ func TestRevisionChangesWithNodeConfigOnly(t *testing.T) {
 		t.Errorf("replicas or cluster settings changed the revision")
 	}
 	c := testInstance()
-	c.Spec.NodeSettings["serverless.node.jobs"] = "5"
+	c.Spec.NodeSettings["serverless.node.edge_threads"] = "5"
 	if Revision(c, "c1") == base || Revision(a, "c2") == base {
 		t.Errorf("node settings or credentials did not change the revision")
 	}

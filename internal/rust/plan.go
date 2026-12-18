@@ -175,14 +175,16 @@ func (g Group) pick(pods []*corev1.Pod, now time.Time, newest bool) *corev1.Pod 
 // then remove surplus Pods newest first. A Pod that is not serving goes
 // before one that is. A Pod is removed only while the group keeps minServing
 // settled Pods without it, and never while another Pod of the group is still
-// draining.
+// draining. A rollout moves to the next group only once the groups before it
+// have finished draining.
 func Plan(groups []Group, revision string, now time.Time) Action {
 	for _, g := range groups {
 		if int32(len(g.live())) < g.Spec.Replicas {
 			return Action{Kind: ActionCreate, Role: g.Role, Zone: g.Zone, Reason: "BelowReplicas"}
 		}
 	}
-	for _, g := range groups {
+	var drainingGroup *Group
+	for i, g := range groups {
 		live := g.live()
 		var outdated []*corev1.Pod
 		var unsettled *corev1.Pod
@@ -194,7 +196,15 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 			}
 		}
 		if len(outdated) == 0 {
+			if drainingGroup == nil && g.draining() {
+				drainingGroup = &groups[i]
+			}
 			continue
+		}
+		if drainingGroup != nil {
+			// One Pod at a time across the instance: the group before this
+			// one finishes draining its last outdated Pod first.
+			return Action{Kind: ActionWait, Role: drainingGroup.Role, Zone: drainingGroup.Zone, Reason: "WaitingForDrain"}
 		}
 		if unsettled != nil {
 			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Pod: unsettled, Reason: "WaitingForPodToSettle"}

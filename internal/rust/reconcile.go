@@ -367,11 +367,15 @@ func (r *Reconciler) recordStatus(instance *v1alpha2.OpenSearchServerless, group
 		r.setReady(instance, metav1.ConditionTrue, "Ready", "every role and zone has its replicas ready at the current revision")
 		return
 	}
+	reason := string(action.Kind) + action.Reason
 	message := fmt.Sprintf("%s %s in %s/%s", action.Kind, action.Reason, action.Role, action.Zone)
+	if action.Kind == ActionNone {
+		reason, message = "WaitingForPods", "every Pod exists; waiting for them to be ready at revision "+revision
+	}
 	if action.Pod != nil {
 		message += " (Pod " + action.Pod.Name + ")"
 	}
-	r.setCondition(instance, ConditionProgressing, metav1.ConditionTrue, string(action.Kind)+action.Reason, message)
+	r.setCondition(instance, ConditionProgressing, metav1.ConditionTrue, reason, message)
 	r.setReady(instance, metav1.ConditionFalse, "Progressing", message)
 }
 

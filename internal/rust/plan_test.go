@@ -116,6 +116,16 @@ func TestPlanRollsWritersBeforeReaders(t *testing.T) {
 	}
 }
 
+func TestPlanWaitsForTheWritersToDrainBeforeRollingReaders(t *testing.T) {
+	i := planInstance(map[string]map[string]v1alpha2.Zone{"ingest": {"a": {Replicas: 1}}, "search": {"a": {Replicas: 1}}})
+	got := plan(i, deleting(pod("i1", "ingest", "a", "old", 1, 2)), pod("i2", "ingest", "a", "new", 50, 51), pod("s1", "search", "a", "old", 1, 2))
+	expect(t, got, ActionWait, "WaitingForDrain", "")
+	if got.Role != "ingest" {
+		t.Fatalf("waited on %s", got.Role)
+	}
+	expect(t, plan(i, pod("i2", "ingest", "a", "new", 50, 51), pod("s1", "search", "a", "old", 1, 2)), ActionCreate, "RolloutSurge", "")
+}
+
 func TestPlanScalesDownNewestFirstAndKeepsTheFloor(t *testing.T) {
 	i := planInstance(map[string]map[string]v1alpha2.Zone{"search": {"a": {Replicas: 1, MinServing: 1}}})
 	expect(t, plan(i, pod("s1", "search", "a", "new", 1, 2), pod("s2", "search", "a", "new", 3, 4)), ActionDelete, "ScaleDown", "s2")

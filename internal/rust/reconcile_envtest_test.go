@@ -152,6 +152,11 @@ func TestReconcileCreatesAnInstanceAndReportsReady(t *testing.T) {
 	if err := k.c.List(context.Background(), &pdbs, client.InNamespace("default")); err != nil || len(pdbs.Items) != 2 {
 		t.Fatalf("PDBs %d: %v", len(pdbs.Items), err)
 	}
+	// Every Pod exists and none is Ready: nothing to do but wait.
+	k.reconcile()
+	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionProgressing); c == nil || c.Reason != "WaitingForPods" {
+		t.Fatalf("Progressing while Pods start: %+v", c)
+	}
 	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady); c == nil || c.Status != metav1.ConditionFalse {
 		t.Fatalf("Ready before any Pod is ready: %+v", c)
 	}
@@ -177,7 +182,7 @@ func TestReconcileRollsANodeSettingChangeOnePodAtATime(t *testing.T) {
 	old := k.instance().Status.Revision
 
 	i := k.instance()
-	i.Spec.NodeSettings["serverless.node.jobs"] = "6"
+	i.Spec.NodeSettings["serverless.node.edge_threads"] = "6"
 	if err := k.c.Update(context.Background(), i); err != nil {
 		t.Fatal(err)
 	}
