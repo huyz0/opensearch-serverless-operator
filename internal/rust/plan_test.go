@@ -197,7 +197,9 @@ func TestPlanRollsOtherZonesWhileOneHasNoNode(t *testing.T) {
 // Pod there still holds the groups after it.
 func TestPlanSettlesADeadZoneWithoutChurn(t *testing.T) {
 	i := planInstance(map[string]map[string]v1alpha2.Zone{"ingest": {"a": {Replicas: 1}, "b": {Replicas: 1}}})
-	pending := func(name, revision string) *corev1.Pod { return unscheduled(pod(name, "ingest", "a", revision, 50, -1)) }
+	pending := func(name, revision string) *corev1.Pod {
+		return unscheduled(pod(name, "ingest", "a", revision, 50, -1))
+	}
 	// The lost Pod's replacement, made before the rollout, cannot be
 	// scheduled either: it serves nothing, so it goes.
 	got := plan(i, pending("a-old", "old"), pending("a-new", "new"), pod("b-new", "ingest", "b", "new", 60, 61))
