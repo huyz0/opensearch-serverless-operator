@@ -24,7 +24,12 @@ spec:
 ```
 
 The Secret must be immutable and hold `username`, `password` and a bcrypt
-`password-hash` of that password. Replacing it rolls Pods.
+`password-hash` of that password. To change the password, create a new
+Secret under a new name and point `adminSecretRef` at it; the Pods roll. Do
+not delete and recreate a Secret under the same name: the kubelet caches
+immutable Secrets, and new Pods can start on the old data while older Pods
+still use it. The same holds for the
+store credentials Secret.
 
 ## Listeners
 

@@ -345,7 +345,21 @@ back as a Rust-shaped feature when a measurement shows it is needed.
    Java era only what the Rust path uses; `pkg/podlifecycle` went too, since
    nothing here imports it.
 7. A CI smoke that boots the operator and a Rust instance on kind or k3s with
-   RustFS, against the current `oss-node`.
+   RustFS, against the current `oss-node`. Done: `tools/smoke.sh` installs
+   the CRD and operator on the current context, makes immutable Secrets,
+   applies a secured instance (one ingest, one search Pod), waits for Ready,
+   checks that an anonymous request gets 401, writes a document and searches
+   for it. `.github/workflows/smoke.yaml` runs it on kind with a local
+   registry and RustFS 1.0.0 by digest, building oss-node (reader, writer,
+   coordinator) from opensearch-serverless main or a given ref, on main
+   pushes, nightly and by hand. Each pull request builds the operator image
+   and the node image's helper stage, renders `config/rust` and lints the
+   script. The script passed on the sandbox k3s. Its first reruns, which
+   deleted and recreated the admin Secret under the same name while the
+   previous run's Pods were still terminating, started new Pods on the old
+   password (the kubelet caches immutable Secrets), so every request got 401
+   and then 429. The script now names each run's Secrets apart, and the
+   configure guide says to rotate by a new Secret name.
 
 The operator always passes `node.attr.zone`. Today's main node logs that it
 ignores the key and starts. It takes effect when feature/ebs-mode merges zone

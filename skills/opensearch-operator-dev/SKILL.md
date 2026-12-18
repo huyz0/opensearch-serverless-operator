@@ -15,7 +15,7 @@ authoritative state after an ambiguous outcome, and guard owner and Pod
 identity. Choose tests that can disprove the change: unit tests for rendering
 and planning, envtest (`-tags envtest`, `KUBEBUILDER_ASSETS`) for admission
 and reconcile behaviour, and a real cluster with an S3-compatible store for
-scheduling, probes, drain and traffic. A new check is seen failing before it
+scheduling, probes, drain and traffic (`tools/smoke.sh` is the baseline). A new check is seen failing before it
 is trusted.
 
 Regenerate the CRD with controller-gen after an API change. Update the design
