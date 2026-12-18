@@ -43,7 +43,16 @@ func NodeAccess(instance *v1alpha2.OpenSearchServerless) []client.Object {
 // updated or pruned; the owner reference removes them with the instance. An
 // existing object must be this instance's and grant what NodeAccess grants.
 func (r *Reconciler) ensureNodeAccess(ctx context.Context, instance *v1alpha2.OpenSearchServerless) error {
-	for _, want := range NodeAccess(instance) {
+	objects := NodeAccess(instance)
+	if len(objects) == 0 {
+		return nil
+	}
+	now, fresh := r.Now(), false
+	r.memo.with(instance, func(im *instanceMemo) { fresh = now.Before(im.accessAt.Add(recheckEvery)) })
+	if fresh {
+		return nil
+	}
+	for _, want := range objects {
 		have := want.DeepCopyObject().(client.Object)
 		err := r.Direct.Get(ctx, client.ObjectKeyFromObject(want), have)
 		if apierrors.IsNotFound(err) {
@@ -59,6 +68,7 @@ func (r *Reconciler) ensureNodeAccess(ctx context.Context, instance *v1alpha2.Op
 			return fmt.Errorf("%T %s exists and is not this instance's", want, want.GetName())
 		}
 	}
+	r.memo.with(instance, func(im *instanceMemo) { im.accessAt = now })
 	return nil
 }
 

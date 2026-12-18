@@ -16,7 +16,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
 )
@@ -192,7 +191,9 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 		r.setCondition(instance, ConditionClusterSettings, metav1.ConditionFalse, "WaitingForIngest", "waiting for a ready ingest Pod")
 		return settingsRetry, nil
 	}
-	if last, failed := r.settingsFailedAt[instance.UID]; failed && r.Now().Sub(last) < settingsRetry {
+	var last time.Time
+	r.memo.with(instance, func(im *instanceMemo) { last = im.settingsFailedAt })
+	if !last.IsZero() && r.Now().Sub(last) < settingsRetry {
 		return settingsRetry - r.Now().Sub(last), nil
 	}
 	url := fmt.Sprintf("http://%s.%s.svc:%d", RoleServiceName(instance, v1alpha2.RoleIngest), instance.Namespace, httpPort)
@@ -234,7 +235,7 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 		r.settingsFailed(instance, err)
 		return settingsRetry, nil
 	}
-	delete(r.settingsFailedAt, instance.UID)
+	r.memo.with(instance, func(im *instanceMemo) { im.settingsFailedAt = time.Time{} })
 	instance.Status.ClusterSettings = &v1alpha2.ClusterSettingsStatus{Generation: instance.Generation, Hash: hash, Keys: keys}
 	if membershipSettings(instance) != nil {
 		// The provider is persisted: the Pods roll once onto it.
@@ -252,10 +253,8 @@ const maxOwnedKeys = 512
 // settingsFailed reports a failed PUT and holds the next attempt for
 // settingsRetry, however often the instance is reconciled meanwhile.
 func (r *Reconciler) settingsFailed(instance *v1alpha2.OpenSearchServerless, err error) {
-	if r.settingsFailedAt == nil {
-		r.settingsFailedAt = map[types.UID]time.Time{}
-	}
-	r.settingsFailedAt[instance.UID] = r.Now()
+	now := r.Now()
+	r.memo.with(instance, func(im *instanceMemo) { im.settingsFailedAt = now })
 	r.setCondition(instance, ConditionClusterSettings, metav1.ConditionFalse, "ApplyFailed", err.Error())
 }
 

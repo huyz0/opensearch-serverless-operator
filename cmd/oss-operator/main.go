@@ -10,7 +10,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -23,6 +22,7 @@ import (
 type options struct {
 	metricsAddress, probeAddress, watchNamespace string
 	leaderElection                               bool
+	workers                                      int
 }
 
 func parse(args []string) (options, error) {
@@ -32,8 +32,12 @@ func parse(args []string) (options, error) {
 	flags.StringVar(&o.probeAddress, "health-probe-bind-address", ":8081", "Health probe listen address")
 	flags.StringVar(&o.watchNamespace, "watch-namespace", os.Getenv("WATCH_NAMESPACE"), "Namespace of the managed instances and the leader election lease")
 	flags.BoolVar(&o.leaderElection, "leader-elect", true, "Use leader election")
+	flags.IntVar(&o.workers, "workers", 4, "Instances reconciled at once")
 	if err := flags.Parse(args); err != nil {
 		return o, err
+	}
+	if o.workers < 1 {
+		return o, fmt.Errorf("--workers must be at least 1")
 	}
 	if o.watchNamespace == "" {
 		return o, fmt.Errorf("--watch-namespace or WATCH_NAMESPACE is required")
@@ -69,12 +73,12 @@ func run(o options) error {
 		LeaderElection:          o.leaderElection,
 		LeaderElectionID:        "oss-operator.serverless.opensearch.org",
 		LeaderElectionNamespace: o.watchNamespace,
-		Cache:                   cache.Options{DefaultNamespaces: map[string]cache.Config{o.watchNamespace: {}}},
+		Cache:                   rust.CacheOptions(o.watchNamespace),
 	})
 	if err != nil {
 		return err
 	}
-	if err := (&rust.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&rust.Reconciler{Client: mgr.GetClient(), Workers: o.workers}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

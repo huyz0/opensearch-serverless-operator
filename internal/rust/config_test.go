@@ -104,6 +104,9 @@ func TestValidate(t *testing.T) {
 		"value and group": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.Search.NodeSettings = v1alpha2.NodeSettings{"foo": "1", "foo.bar": "2"}
 		}, "both a value and a group"},
+		"value and group with a sibling between": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.Search.NodeSettings = v1alpha2.NodeSettings{"foo": "1", "foo-x": "2", "foo.bar": "3"}
+		}, "both a value and a group"},
 		"group over an owned key":   {func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["node.name.x"] = "1" }, "both a value and a group"},
 		"value over an owned group": {func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["node"] = "1" }, "both a value and a group"},
 		"unknown placeholder":       {func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["a.b"] = "${NOPE}" }, "defines no NOPE"},

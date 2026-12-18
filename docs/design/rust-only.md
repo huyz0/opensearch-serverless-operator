@@ -467,3 +467,32 @@ Follow-ups:
   log) is fenced by conditional create in the node; no e2e scenario drives it.
 - Slow store (latency, not loss), CPU and memory stress (StressChaos), and an
   operator plus node image upgrade under load are not yet scenarios.
+
+## Reconcile cost
+
+Measured in envtest by `TestOperatorAPICost`, which runs the manager as
+`main` does and meters every API request: ten small instances, then 90 Pod
+status updates of the kind kubelets send all day.
+
+| | Before | After |
+|---|---|---|
+| Pod LISTs during the status churn | 100 | 0 |
+| Secret GETs during the status churn | 100 | 0 |
+| Bytes read during the status churn | 1.7 MB | 0 |
+
+Each pass used to read every Pod of its instance and its Secrets past the
+cache, so a fleet's own probes cost a LIST per status change, growing with
+Pods per instance. Now:
+
+- Pods come from the cache. A pass that just created or deleted a Pod reads
+  directly until the cache shows that change (or `expectWithin`, 30 s,
+  passes), so a Pod is never created twice for one slot.
+- The cache holds only objects with the operator's name label. A create
+  that finds its name taken reads the object directly and checks its owner.
+- The pinned Secrets and the node's membership access are re-read every
+  `recheckEvery` (30 s), on a spec change, and after a failed Pod create;
+  a Secret replaced under the same name rolls the Pods within 30 s.
+- `--workers` (default 4) reconciles instances in parallel, so one slow
+  settings PUT (up to 10 s) no longer holds every other instance.
+- What a pass remembers per instance, Secret values included, is dropped
+  when the instance is gone or recreated under its name.
