@@ -2,9 +2,10 @@
 // argument or "drain" it drains the node on Pod shutdown; with "ready" it is
 // the readiness probe; with "live" it is the startup and liveness probe,
 // passing on any answer; with "copy <source> <directory>" it copies plugin
-// files out of a plugin image; anything else fails without calling the node. When
-// SECURITY_ADMIN_USER and SECURITY_ADMIN_PASSWORD are set, both calls carry
-// them, because the node's security plugin guards these routes too.
+// files out of a plugin image; anything else fails without calling the
+// node. When SECURITY_ADMIN_USER is set, every call sends it and
+// SECURITY_ADMIN_PASSWORD as basic auth, because the node's security plugin
+// guards these routes too.
 package main
 
 import (
@@ -61,7 +62,7 @@ func send(ctx context.Context, client *http.Client, method, endpoint string, cre
 	if err != nil {
 		return 0, err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	// Keep response handling bounded. Do not emit potentially sensitive bodies.
 	if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, 4096)); err != nil {
 		return 0, err

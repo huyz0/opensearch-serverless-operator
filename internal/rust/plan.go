@@ -163,12 +163,18 @@ func lost(pod *corev1.Pod, now time.Time) bool {
 // unschedulable is a Pod the scheduler found no node for, such as one whose
 // zone has no node left. It serves nothing and takes nothing away.
 func unschedulable(pod *corev1.Pod) bool {
-	for _, c := range pod.Status.Conditions {
+	return unscheduledBecause(pod) != nil
+}
+
+// unscheduledBecause is the PodScheduled condition that says the scheduler
+// found no node, or nil.
+func unscheduledBecause(pod *corev1.Pod) *corev1.PodCondition {
+	for i, c := range pod.Status.Conditions {
 		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable {
-			return true
+			return &pod.Status.Conditions[i]
 		}
 	}
-	return false
+	return nil
 }
 
 func (g Group) settledExcept(victim *corev1.Pod, now time.Time) int32 {
@@ -229,7 +235,15 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 			return Action{Kind: ActionCreate, Role: g.Role, Zone: g.Zone, Reason: "BelowReplicas"}
 		}
 	}
-	var drainingGroup *Group
+	// One writer drains at a time across the instance: while one does, no
+	// group rolls and no writer is scaled down.
+	var writerDrain *Group
+	for i, g := range groups {
+		if g.Role != v1alpha2.RoleSearch && g.draining(now) {
+			writerDrain = &groups[i]
+			break
+		}
+	}
 	var waiting *Action
 	stuck := map[int]bool{}
 	for i, g := range groups {
@@ -248,14 +262,10 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 		// they drain, so ingest groups roll one Pod at a time, first.
 		parallel := g.Role == v1alpha2.RoleSearch
 		if len(outdated) == 0 {
-			if !parallel && drainingGroup == nil && g.draining(now) {
-				drainingGroup = &groups[i]
-			}
 			continue
 		}
-		if drainingGroup != nil {
-			// A writer is still draining its last outdated Pod.
-			return Action{Kind: ActionWait, Role: drainingGroup.Role, Zone: drainingGroup.Zone, Reason: "WaitingForDrain"}
+		if writerDrain != nil {
+			return Action{Kind: ActionWait, Role: writerDrain.Role, Zone: writerDrain.Zone, Reason: "WaitingForDrain"}
 		}
 		action, isStuck := g.rollStep(live, outdated, unsettled, now)
 		if isStuck {
@@ -276,6 +286,9 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 		live := g.live()
 		if int32(len(live)) <= g.Spec.Replicas || stuck[i] {
 			continue
+		}
+		if g.Role != v1alpha2.RoleSearch && writerDrain != nil {
+			return Action{Kind: ActionWait, Role: writerDrain.Role, Zone: writerDrain.Zone, Reason: "WaitingForDrain"}
 		}
 		if g.draining(now) {
 			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Reason: "WaitingForDrain"}

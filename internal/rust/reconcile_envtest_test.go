@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -954,5 +955,73 @@ func TestReconcileForgetsAnInstanceRecreatedUnderItsName(t *testing.T) {
 	_, _ = k.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: k.key})
 	if k.r.memo.size() != 1 {
 		t.Fatalf("remembered %d instances; want only the new one", k.r.memo.size())
+	}
+}
+
+func TestReconcileKeepsLabelsOtherToolsAdd(t *testing.T) {
+	k := readyInstance(t)
+	ctx := context.Background()
+	revision := k.instance().Status.Revision
+	objects := []client.Object{
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "demo-ingest"}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: ConfigMapName(k.instance(), v1alpha2.RoleIngest, revision)}},
+		&policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: PDBName(k.instance(), v1alpha2.RoleSearch, "zone-a")}},
+	}
+	versions := map[string]string{}
+	for _, o := range objects {
+		if err := k.c.Get(ctx, client.ObjectKeyFromObject(o), o); err != nil {
+			t.Fatal(err)
+		}
+		labels := o.GetLabels()
+		labels["team.example/owner"] = "search"
+		o.SetLabels(labels)
+		if err := k.c.Update(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+		versions[o.GetName()] = o.GetResourceVersion()
+	}
+	k.reconcile()
+	for _, o := range objects {
+		if err := k.c.Get(ctx, client.ObjectKeyFromObject(o), o); err != nil {
+			t.Fatal(err)
+		}
+		if o.GetLabels()["team.example/owner"] != "search" || o.GetResourceVersion() != versions[o.GetName()] {
+			t.Fatalf("%T %s: labels %v rewritten", o, o.GetName(), o.GetLabels())
+		}
+	}
+}
+
+func TestReconcilePutsBackAnEditedMembershipGrant(t *testing.T) {
+	k := newCluster(t)
+	i := smallInstance()
+	i.Spec.Membership = v1alpha2.MembershipKubernetes
+	k.create(i)
+	k.reconcile()
+	ctx := context.Background()
+	key := client.ObjectKey{Namespace: "default", Name: "demo-node"}
+	var role rbacv1.Role
+	if err := k.c.Get(ctx, key, &role); err != nil {
+		t.Fatal(err)
+	}
+	want := role.Rules
+	role.Rules = []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"}}}
+	if err := k.c.Update(ctx, &role); err != nil {
+		t.Fatal(err)
+	}
+	var binding rbacv1.RoleBinding
+	if err := k.c.Get(ctx, key, &binding); err != nil {
+		t.Fatal(err)
+	}
+	binding.Subjects = nil
+	if err := k.c.Update(ctx, &binding); err != nil {
+		t.Fatal(err)
+	}
+	k.now = k.now.Add(recheckEvery)
+	k.reconcile()
+	if err := k.c.Get(ctx, key, &role); err != nil || !reflect.DeepEqual(role.Rules, want) {
+		t.Fatalf("Role rules %v not restored: %v", role.Rules, err)
+	}
+	if err := k.c.Get(ctx, key, &binding); err != nil || len(binding.Subjects) != 1 {
+		t.Fatalf("RoleBinding subjects %v not restored: %v", binding.Subjects, err)
 	}
 }

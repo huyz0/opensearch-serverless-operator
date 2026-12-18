@@ -22,7 +22,7 @@ import (
 
 // Budgets: how long each recovery may take before the suite fails. They
 // hold the timings the operator chose (a lost node is left after 60 s, a
-// silent node is killed after 60 s) plus boot and scheduling.
+// silent node is killed after 120 s) plus boot and scheduling.
 const (
 	recoverPod  = 4 * time.Minute
 	recoverNode = 6 * time.Minute

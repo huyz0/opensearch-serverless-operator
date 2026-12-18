@@ -60,24 +60,16 @@ spec:
                   x-kubernetes-preserve-unknown-fields: true
                 description: |-
                   ClusterSettings are persisted with PUT _cluster/settings, each value as
-                  JSON (a string, number, boolean or list; the operator refuses an object,
-                  which the node would flatten into keys it does not own). Changing them never replaces
-                  Pods. Removing a key the operator set resets it.
-                  The node checks the keys; they are sent JSON-encoded. The operator
-                  refuses serverless.membership.* keys, which follow spec.membership;
-                  CEL cannot see into these values, so the check is the controller's.
+                  JSON: a string, number, boolean or list. An object is refused, because
+                  the node would flatten it into keys the operator does not own, and so
+                  are serverless.membership.* keys, which follow spec.membership. The
+                  node accepts unknown keys, so a misspelled key is persisted as written.
+                  Changing these never replaces Pods. Removing a key the operator set
+                  resets it.
                 maxProperties: 256
                 type: object
               edge:
-                description: |-
-                  Edge configures the node's listeners beyond plain HTTP on 9200 and
-                  transport on 9300. HTTP/3 serves QUIC over UDP with the TLS listener's
-                  certificate, so it needs tls.
-
-                  The edge reserves its buffers from the node's request-body pool at start,
-                  and the node exits if they do not fit. gRPC reserves about
-                  edge_max_streams x edge_grpc_max_message x 4 on top of the stream buffers,
-                  so size the memory request for it or lower those node settings.
+                description: Edge adds listeners beyond plain HTTP on 9200.
                 properties:
                   grpc:
                     description: |-
@@ -85,6 +77,9 @@ spec:
                       listener's certificate when tls is set, and clear-text HTTP/2 otherwise.
                     properties:
                       port:
+                        description: |-
+                          Port is the container port the listener binds, also exposed on the
+                          role Services.
                         format: int32
                         maximum: 65535
                         minimum: 1024
@@ -93,9 +88,12 @@ spec:
                     - port
                     type: object
                   h2c:
-                    description: Listener is an extra edge listener on its own port.
+                    description: H2C serves clear-text HTTP/2 on its own port.
                     properties:
                       port:
+                        description: |-
+                          Port is the container port the listener binds, also exposed on the
+                          role Services.
                         format: int32
                         maximum: 65535
                         minimum: 1024
@@ -108,6 +106,9 @@ spec:
                       a TCP listener.
                     properties:
                       port:
+                        description: |-
+                          Port is the container port the listener binds, also exposed on the
+                          role Services.
                         format: int32
                         maximum: 65535
                         minimum: 1024
@@ -116,8 +117,8 @@ spec:
                     - port
                     type: object
                   tls:
-                    description: EdgeTLS serves HTTPS on its own port from a kubernetes.io/tls
-                      Secret.
+                    description: TLS serves HTTPS, HTTP/1.1 and HTTP/2, on its own
+                      port.
                     properties:
                       clientCASecretRef:
                         description: |-
@@ -132,6 +133,9 @@ spec:
                         - name
                         type: object
                       port:
+                        description: |-
+                          Port is the container port of the HTTPS listener, also exposed on the
+                          role Services.
                         format: int32
                         maximum: 65535
                         minimum: 1024
@@ -165,6 +169,7 @@ spec:
                 - message: h3 needs tls for its certificate
                   rule: '!has(self.h3) || has(self.tls)'
               files:
+                description: Files mounts Secrets and ConfigMaps under /etc/oss-files/<name>.
                 items:
                   description: |-
                     FileMount mounts a Secret or ConfigMap read-only at FilesDir/<name>, so a
@@ -172,8 +177,8 @@ spec:
                     path under it.
                   properties:
                     configMapRef:
-                      description: LocalReference names an object in the instance
-                        namespace.
+                      description: ConfigMapRef names the ConfigMap whose keys become
+                        the files.
                       properties:
                         name:
                           maxLength: 253
@@ -183,11 +188,13 @@ spec:
                       - name
                       type: object
                     name:
+                      description: Name is the directory under /etc/oss-files the
+                        files appear in.
                       pattern: ^[a-z0-9]([-a-z0-9]{0,40}[a-z0-9])?$
                       type: string
                     secretRef:
-                      description: LocalReference names an object in the instance
-                        namespace.
+                      description: SecretRef names the Secret whose keys become the
+                        files.
                       properties:
                         name:
                           maxLength: 253
@@ -227,6 +234,7 @@ spec:
                   nodeSelector:
                     additionalProperties:
                       type: string
+                    description: NodeSelector is added to the Pods' zone affinity.
                     type: object
                   nodeSettings:
                     additionalProperties:
@@ -339,6 +347,9 @@ spec:
                         type: object
                     type: object
                   tolerations:
+                    description: |-
+                      Tolerations are added to the Pods'. The operator adds not-ready and
+                      unreachable tolerations of 60 s unless one of these already matches.
                     items:
                       description: |-
                         The pod this Toleration is attached to tolerates any taint that matches
@@ -385,9 +396,9 @@ spec:
                       properties:
                         minServing:
                           description: |-
-                            MinServing is the zone's floor: the operator never removes a Pod that
-                            would leave fewer Ready Pods than this, and the zonal PDB enforces it
-                            for voluntary evictions by others.
+                            MinServing is the zone's floor: the operator removes a Pod only while
+                            at least this many others have been Ready for minReadySeconds, and the
+                            zonal PDB holds it for voluntary evictions by others.
                           format: int32
                           minimum: 0
                           type: integer
@@ -397,6 +408,7 @@ spec:
                           pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$
                           type: string
                         replicas:
+                          description: Replicas is how many node Pods the zone runs.
                           format: int32
                           maximum: 1000
                           minimum: 0
@@ -490,15 +502,18 @@ spec:
                   description: |-
                     Plugin delivers one plugin's files from a digest-pinned OCI image. The
                     image keeps them, world-readable, under /plugin/, which an init container
-                    copies as uid 10001, regular
-                    files only, to PluginsDir/<name>/ read-only in the node; the image's own
-                    code never runs. The node checks each library against the policy's
-                    sha256 or signature before loading it.
+                    copies as uid 10001, regular files only, to PluginsDir/<name>/ read-only
+                    in the node; the image's own code never runs. The node checks each
+                    library against the policy's sha256 or signature before loading it.
                   properties:
                     image:
+                      description: Image is the plugin image pinned by SHA-256 digest.
                       pattern: ^.+@sha256:[a-f0-9]{64}$
                       type: string
                     name:
+                      description: |-
+                        Name is the directory under /etc/oss-plugins the files appear in; a
+                        pluginPolicy library path names it.
                       pattern: ^[a-z][a-z0-9_-]{1,40}$
                       type: string
                   required:
@@ -527,6 +542,7 @@ spec:
                   nodeSelector:
                     additionalProperties:
                       type: string
+                    description: NodeSelector is added to the Pods' zone affinity.
                     type: object
                   nodeSettings:
                     additionalProperties:
@@ -639,6 +655,9 @@ spec:
                         type: object
                     type: object
                   tolerations:
+                    description: |-
+                      Tolerations are added to the Pods'. The operator adds not-ready and
+                      unreachable tolerations of 60 s unless one of these already matches.
                     items:
                       description: |-
                         The pod this Toleration is attached to tolerates any taint that matches
@@ -685,9 +704,9 @@ spec:
                       properties:
                         minServing:
                           description: |-
-                            MinServing is the zone's floor: the operator never removes a Pod that
-                            would leave fewer Ready Pods than this, and the zonal PDB enforces it
-                            for voluntary evictions by others.
+                            MinServing is the zone's floor: the operator removes a Pod only while
+                            at least this many others have been Ready for minReadySeconds, and the
+                            zonal PDB holds it for voluntary evictions by others.
                           format: int32
                           minimum: 0
                           type: integer
@@ -697,6 +716,7 @@ spec:
                           pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$
                           type: string
                         replicas:
+                          description: Replicas is how many node Pods the zone runs.
                           format: int32
                           maximum: 1000
                           minimum: 0
@@ -748,9 +768,8 @@ spec:
                   - key
                   - secretRef
                   type: object
-                description: |-
-                  SecretSettings are node settings whose values come from Secrets. They reach
-                  the node as environment references, never in a spec or ConfigMap.
+                description: SecretSettings are node settings whose values come from
+                  Secret keys.
                 maxProperties: 64
                 type: object
                 x-kubernetes-validations:
@@ -798,21 +817,24 @@ spec:
                 - adminSecretRef
                 type: object
               store:
-                description: Store selects the durable store. Only S3 is supported.
+                description: Store is the instance's durable store.
                 properties:
                   s3:
-                    description: |-
-                      S3Store is the instance's durable store: an existing bucket the platform
-                      owns. Bucket and region cannot change once set: a changed one would point
-                      the running instance at another store.
+                    description: S3 is the bucket and credentials of the store.
                     properties:
                       bucket:
+                        description: |-
+                          Bucket is the existing bucket the instance stores everything in, under
+                          a prefix of its own UID.
                         pattern: ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$
                         type: string
                       credentialsSecretRef:
                         description: |-
                           CredentialsSecretRef names an immutable Secret with access-key-id and
-                          secret-access-key. The operator pins its UID; replacing it rolls Pods.
+                          secret-access-key. The operator pins its UID: pointing this at a new
+                          Secret rolls the Pods at once; a Secret replaced under the same name is
+                          noticed within about 30 s, but the kubelet may still hand new Pods the
+                          old data, so rotate by a new name.
                         properties:
                           name:
                             maxLength: 253
@@ -829,6 +851,7 @@ spec:
                         pattern: ^https?://[^/?#@\s]+/?$
                         type: string
                       region:
+                        description: Region is the bucket's region, used to sign requests.
                         pattern: ^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$
                         type: string
                     required:
@@ -859,7 +882,8 @@ spec:
             description: OpenSearchServerlessStatus is the observed instance.
             properties:
               clusterSettings:
-                description: ClusterSettingsStatus records what the operator applied.
+                description: ClusterSettings records which cluster settings the operator
+                  applied.
                 properties:
                   generation:
                     description: Generation is the instance generation whose clusterSettings
@@ -942,34 +966,43 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               credentialsUID:
-                description: CredentialsUID pins the S3 credentials Secret the Pods
-                  were created with.
+                description: |-
+                  CredentialsUID is the UID of the S3 credentials Secret the current
+                  revision is computed from.
                 type: string
               ingest:
-                description: PoolStatus counts one pool's Pods.
+                description: Ingest counts the ingest pool's Pods.
                 properties:
                   desired:
+                    description: Desired is the sum of the zones' replicas.
                     format: int32
                     type: integer
                   ready:
+                    description: Ready counts live Pods that are Ready.
                     format: int32
                     type: integer
                   updated:
+                    description: Updated counts live Pods at the current revision.
                     format: int32
                     type: integer
                   zones:
+                    description: Zones counts each zone's Pods.
                     items:
                       description: ZoneStatus counts one zone's Pods.
                       properties:
                         desired:
+                          description: Desired is the zone's replicas.
                           format: int32
                           type: integer
                         name:
+                          description: Name is the zone's.
                           type: string
                         ready:
+                          description: Ready counts live Pods that are Ready.
                           format: int32
                           type: integer
                         updated:
+                          description: Updated counts live Pods at the current revision.
                           format: int32
                           type: integer
                       required:
@@ -1000,34 +1033,44 @@ spec:
                 format: int64
                 type: integer
               revision:
-                description: Revision is the hash of the rendered node configuration
-                  and image.
+                description: |-
+                  Revision is the hash of everything fixed when a Pod starts: the image,
+                  each pool's rendered file, resources and placement, and the pinned
+                  Secret UIDs. Pods labelled with another revision are rolled.
                 type: string
               search:
-                description: PoolStatus counts one pool's Pods.
+                description: Search counts the search pool's Pods.
                 properties:
                   desired:
+                    description: Desired is the sum of the zones' replicas.
                     format: int32
                     type: integer
                   ready:
+                    description: Ready counts live Pods that are Ready.
                     format: int32
                     type: integer
                   updated:
+                    description: Updated counts live Pods at the current revision.
                     format: int32
                     type: integer
                   zones:
+                    description: Zones counts each zone's Pods.
                     items:
                       description: ZoneStatus counts one zone's Pods.
                       properties:
                         desired:
+                          description: Desired is the zone's replicas.
                           format: int32
                           type: integer
                         name:
+                          description: Name is the zone's.
                           type: string
                         ready:
+                          description: Ready counts live Pods that are Ready.
                           format: int32
                           type: integer
                         updated:
+                          description: Updated counts live Pods at the current revision.
                           format: int32
                           type: integer
                       required:

@@ -26,15 +26,19 @@ const ConditionClusterSettings = "ClusterSettingsApplied"
 // settingsRetry is how soon a failed or waiting apply is tried again.
 const settingsRetry = 30 * time.Second
 
-// SettingsClient sends PUT _cluster/settings to a node.
-// admin is nil when the node runs without security.
-type SettingsClient interface {
+// settingsClient sends PUT _cluster/settings to a node. admin is nil when
+// the node runs without security. Only HTTPSettings and the tests' fake
+// implement it.
+type settingsClient interface {
 	PutClusterSettings(ctx context.Context, baseURL string, admin *adminCredentials, body []byte) error
 }
 
-// HTTPSettings is the SettingsClient used in a cluster. It talks to the
+// HTTPSettings is the settings client used in a cluster. It talks to the
 // in-cluster Service directly: no proxy, no redirects, a 10 s bound.
-type HTTPSettings struct{ Client *http.Client }
+type HTTPSettings struct {
+	// Client replaces that default HTTP client when set.
+	Client *http.Client
+}
 
 func defaultSettingsClient() *http.Client {
 	return &http.Client{
@@ -66,7 +70,7 @@ func (h HTTPSettings) PutClusterSettings(ctx context.Context, baseURL string, ad
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		// The node's error body names the refused key; keep a bounded part.
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))

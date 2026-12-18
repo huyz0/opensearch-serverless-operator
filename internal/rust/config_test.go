@@ -237,7 +237,7 @@ func TestRevisionChangesWithNodeConfigOnly(t *testing.T) {
 		i.Spec.Search.Tolerations = []corev1.Toleration{{Key: "k", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &s}}
 		return i
 	}
-	if Revision(tolerate(), "c1") != Revision(tolerate(), "c1") {
+	if a, b := Revision(tolerate(), "c1"), Revision(tolerate(), "c1"); a != b {
 		t.Errorf("equal tolerations hash differently")
 	}
 	longer := tolerate()

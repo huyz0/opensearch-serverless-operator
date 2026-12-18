@@ -67,9 +67,12 @@ type SecretKeyReference struct {
 // the running instance at another store.
 // +kubebuilder:validation:XValidation:rule="self.bucket == oldSelf.bucket && self.region == oldSelf.region",message="bucket and region cannot change"
 type S3Store struct {
+	// Bucket is the existing bucket the instance stores everything in, under
+	// a prefix of its own UID.
 	// +required
 	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`
 	Bucket string `json:"bucket"`
+	// Region is the bucket's region, used to sign requests.
 	// +required
 	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$`
 	Region string `json:"region"`
@@ -80,19 +83,25 @@ type S3Store struct {
 	// +kubebuilder:validation:Pattern=`^https?://[^/?#@\s]+/?$`
 	Endpoint string `json:"endpoint"`
 	// CredentialsSecretRef names an immutable Secret with access-key-id and
-	// secret-access-key. The operator pins its UID; replacing it rolls Pods.
+	// secret-access-key. The operator pins its UID: pointing this at a new
+	// Secret rolls the Pods at once; a Secret replaced under the same name is
+	// noticed within about 30 s, but the kubelet may still hand new Pods the
+	// old data, so rotate by a new name.
 	// +required
 	CredentialsSecretRef LocalReference `json:"credentialsSecretRef"`
 }
 
 // Store selects the durable store. Only S3 is supported.
 type Store struct {
+	// S3 is the bucket and credentials of the store.
 	// +required
 	S3 S3Store `json:"s3"`
 }
 
 // Listener is an extra edge listener on its own port.
 type Listener struct {
+	// Port is the container port the listener binds, also exposed on the
+	// role Services.
 	// +required
 	// +kubebuilder:validation:Minimum=1024
 	// +kubebuilder:validation:Maximum=65535
@@ -101,6 +110,8 @@ type Listener struct {
 
 // EdgeTLS serves HTTPS on its own port from a kubernetes.io/tls Secret.
 type EdgeTLS struct {
+	// Port is the container port of the HTTPS listener, also exposed on the
+	// role Services.
 	// +required
 	// +kubebuilder:validation:Minimum=1024
 	// +kubebuilder:validation:Maximum=65535
@@ -126,8 +137,10 @@ type EdgeTLS struct {
 // edge_max_streams x edge_grpc_max_message x 4 on top of the stream buffers,
 // so size the memory request for it or lower those node settings.
 type Edge struct {
+	// TLS serves HTTPS, HTTP/1.1 and HTTP/2, on its own port.
 	// +optional
 	TLS *EdgeTLS `json:"tls,omitempty"`
+	// H2C serves clear-text HTTP/2 on its own port.
 	// +optional
 	H2C *Listener `json:"h2c,omitempty"`
 	// GRPC serves the OpenSearch gRPC API. It uses TLS with the tls
@@ -144,11 +157,14 @@ type Edge struct {
 // path under it.
 // +kubebuilder:validation:XValidation:rule="has(self.secretRef) != has(self.configMapRef)",message="choose exactly one of secretRef and configMapRef"
 type FileMount struct {
+	// Name is the directory under /etc/oss-files the files appear in.
 	// +required
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]{0,40}[a-z0-9])?$`
 	Name string `json:"name"`
+	// SecretRef names the Secret whose keys become the files.
 	// +optional
 	SecretRef *LocalReference `json:"secretRef,omitempty"`
+	// ConfigMapRef names the ConfigMap whose keys become the files.
 	// +optional
 	ConfigMapRef *LocalReference `json:"configMapRef,omitempty"`
 }
@@ -165,14 +181,16 @@ type Security struct {
 
 // Plugin delivers one plugin's files from a digest-pinned OCI image. The
 // image keeps them, world-readable, under /plugin/, which an init container
-// copies as uid 10001, regular
-// files only, to PluginsDir/<name>/ read-only in the node; the image's own
-// code never runs. The node checks each library against the policy's
-// sha256 or signature before loading it.
+// copies as uid 10001, regular files only, to PluginsDir/<name>/ read-only
+// in the node; the image's own code never runs. The node checks each
+// library against the policy's sha256 or signature before loading it.
 type Plugin struct {
+	// Name is the directory under /etc/oss-plugins the files appear in; a
+	// pluginPolicy library path names it.
 	// +required
 	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9_-]{1,40}$`
 	Name string `json:"name"`
+	// Image is the plugin image pinned by SHA-256 digest.
 	// +required
 	// +kubebuilder:validation:Pattern=`^.+@sha256:[a-f0-9]{64}$`
 	Image string `json:"image"`
@@ -185,13 +203,14 @@ type Zone struct {
 	// +required
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$`
 	Name string `json:"name"`
+	// Replicas is how many node Pods the zone runs.
 	// +required
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=1000
 	Replicas int32 `json:"replicas"`
-	// MinServing is the zone's floor: the operator never removes a Pod that
-	// would leave fewer Ready Pods than this, and the zonal PDB enforces it
-	// for voluntary evictions by others.
+	// MinServing is the zone's floor: the operator removes a Pod only while
+	// at least this many others have been Ready for minReadySeconds, and the
+	// zonal PDB holds it for voluntary evictions by others.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	MinServing int32 `json:"minServing,omitempty"`
@@ -237,6 +256,7 @@ type Pool struct {
 	// are not enough. The node's memory budget is 75% of the memory request.
 	// +required
 	Resources corev1.ResourceRequirements `json:"resources"`
+	// PageCache sizes the node's disk page-cache tier.
 	// +optional
 	PageCache *PageCache `json:"pageCache,omitempty"`
 	// NodeSettings adds opensearch.yml keys for this pool's nodes, over the
@@ -250,8 +270,11 @@ type Pool struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=3600
 	MinReadySeconds *int32 `json:"minReadySeconds,omitempty"`
+	// NodeSelector is added to the Pods' zone affinity.
 	// +optional
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+	// Tolerations are added to the Pods'. The operator adds not-ready and
+	// unreachable tolerations of 60 s unless one of these already matches.
 	// +optional
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=32
@@ -266,6 +289,7 @@ type OpenSearchServerlessSpec struct {
 	// +required
 	// +kubebuilder:validation:Pattern=`^.+@sha256:[a-f0-9]{64}$`
 	Image string `json:"image"`
+	// Store is the instance's durable store.
 	// +required
 	Store Store `json:"store"`
 	// Membership selects how nodes find each other: s3-lease (the default,
@@ -284,20 +308,23 @@ type OpenSearchServerlessSpec struct {
 	// sets itself are refused.
 	// +optional
 	NodeSettings NodeSettings `json:"nodeSettings,omitempty"`
+	// SecretSettings are node settings whose values come from Secret keys.
 	// +optional
 	SecretSettings SecretSettings `json:"secretSettings,omitempty"`
 	// ClusterSettings are persisted with PUT _cluster/settings, each value as
-	// JSON (a string, number, boolean or list; the operator refuses an object,
-	// which the node would flatten into keys it does not own). Changing them never replaces
-	// Pods. Removing a key the operator set resets it.
+	// JSON: a string, number, boolean or list. An object is refused, because
+	// the node would flatten it into keys the operator does not own, and so
+	// are serverless.membership.* keys, which follow spec.membership. The
+	// node accepts unknown keys, so a misspelled key is persisted as written.
+	// Changing these never replaces Pods. Removing a key the operator set
+	// resets it.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=256
-	// The node checks the keys; they are sent JSON-encoded. The operator
-	// refuses serverless.membership.* keys, which follow spec.membership;
-	// CEL cannot see into these values, so the check is the controller's.
 	ClusterSettings map[string]apiextensionsv1.JSON `json:"clusterSettings,omitempty"`
+	// Edge adds listeners beyond plain HTTP on 9200.
 	// +optional
 	Edge *Edge `json:"edge,omitempty"`
+	// Files mounts Secrets and ConfigMaps under /etc/oss-files/<name>.
 	// +optional
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=map
@@ -369,17 +396,25 @@ func (p *Pool) Zone(name string) (Zone, bool) {
 
 // ZoneStatus counts one zone's Pods.
 type ZoneStatus struct {
-	Name    string `json:"name"`
-	Desired int32  `json:"desired"`
-	Ready   int32  `json:"ready"`
-	Updated int32  `json:"updated"`
+	// Name is the zone's.
+	Name string `json:"name"`
+	// Desired is the zone's replicas.
+	Desired int32 `json:"desired"`
+	// Ready counts live Pods that are Ready.
+	Ready int32 `json:"ready"`
+	// Updated counts live Pods at the current revision.
+	Updated int32 `json:"updated"`
 }
 
 // PoolStatus counts one pool's Pods.
 type PoolStatus struct {
+	// Desired is the sum of the zones' replicas.
 	Desired int32 `json:"desired"`
-	Ready   int32 `json:"ready"`
+	// Ready counts live Pods that are Ready.
+	Ready int32 `json:"ready"`
+	// Updated counts live Pods at the current revision.
 	Updated int32 `json:"updated"`
+	// Zones counts each zone's Pods.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -419,16 +454,22 @@ type ClusterSettingsStatus struct {
 type OpenSearchServerlessStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// Revision is the hash of the rendered node configuration and image.
+	// Revision is the hash of everything fixed when a Pod starts: the image,
+	// each pool's rendered file, resources and placement, and the pinned
+	// Secret UIDs. Pods labelled with another revision are rolled.
 	// +optional
 	Revision string `json:"revision,omitempty"`
-	// CredentialsUID pins the S3 credentials Secret the Pods were created with.
+	// CredentialsUID is the UID of the S3 credentials Secret the current
+	// revision is computed from.
 	// +optional
 	CredentialsUID string `json:"credentialsUID,omitempty"`
+	// Ingest counts the ingest pool's Pods.
 	// +optional
 	Ingest *PoolStatus `json:"ingest,omitempty"`
+	// Search counts the search pool's Pods.
 	// +optional
 	Search *PoolStatus `json:"search,omitempty"`
+	// ClusterSettings records which cluster settings the operator applied.
 	// +optional
 	ClusterSettings *ClusterSettingsStatus `json:"clusterSettings,omitempty"`
 	// Membership is the provider persisted in cluster settings, set once the

@@ -59,3 +59,40 @@ func TestOwnedKeyRuleMatchesTheGoListEverywhere(t *testing.T) {
 		}
 	}
 }
+
+// allRules collects every CEL rule on a map of settings keys, by path.
+func allRules(s apiextensionsv1.JSONSchemaProps, path string, found map[string][]string) {
+	for _, r := range s.XValidations {
+		if strings.HasPrefix(r.Rule, "self.all(k,") {
+			found[path] = append(found[path], r.Message+": "+r.Rule)
+		}
+	}
+	for name, p := range s.Properties {
+		allRules(p, path+"."+name, found)
+	}
+}
+
+// The key rules are written twice in types.go, once on NodeSettings and once
+// on SecretSettings: every settings map must carry the same three.
+func TestEverySettingsMapCarriesTheSameKeyRules(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "generated-v1alpha2", "serverless.opensearch.org_opensearchserverlesses.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd apiextensionsv1.CustomResourceDefinition
+	if err := yaml.Unmarshal(raw, &crd); err != nil {
+		t.Fatal(err)
+	}
+	found := map[string][]string{}
+	allRules(*crd.Spec.Versions[0].Schema.OpenAPIV3Schema, "", found)
+	paths := []string{".spec.ingest.nodeSettings", ".spec.nodeSettings", ".spec.search.nodeSettings", ".spec.secretSettings"}
+	first := strings.Join(found[paths[0]], "\n")
+	if len(found[paths[0]]) != 3 {
+		t.Fatalf("%s has %d key rules, want 3:\n%s", paths[0], len(found[paths[0]]), first)
+	}
+	for _, p := range paths[1:] {
+		if got := strings.Join(found[p], "\n"); got != first {
+			t.Errorf("%s key rules\n%s\ndiffer from %s's\n%s", p, got, paths[0], first)
+		}
+	}
+}

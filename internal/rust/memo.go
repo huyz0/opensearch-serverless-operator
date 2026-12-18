@@ -14,7 +14,7 @@ const recheckEvery = 30 * time.Second
 
 // memo is what the reconciler remembers per instance between passes. The
 // controller never runs two passes of one instance at once, but passes of
-// different instances run in parallel, so the maps are locked.
+// different instances run in parallel, so the map is locked.
 type memo struct {
 	mu sync.Mutex
 	m  map[types.UID]*instanceMemo
@@ -78,11 +78,4 @@ func (m *memo) forget(name types.NamespacedName) {
 			delete(m.m, uid)
 		}
 	}
-}
-
-// size is how many instances are remembered.
-func (m *memo) size() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.m)
 }
