@@ -14,6 +14,11 @@ rules:
   - apiGroups: [serverless.opensearch.org]
     resources: [opensearchserverlesses/status]
     verbs: [get, update, patch]
+  # Owner references block owner deletion, which clusters enforcing owner
+  # reference permissions allow only with update on finalizers.
+  - apiGroups: [serverless.opensearch.org]
+    resources: [opensearchserverlesses/finalizers]
+    verbs: [update]
   # Pods and ConfigMaps are created and deleted, never changed.
   - apiGroups: [""]
     resources: [pods, configmaps]

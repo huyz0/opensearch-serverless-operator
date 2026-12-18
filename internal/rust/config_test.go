@@ -118,8 +118,12 @@ func TestValidate(t *testing.T) {
 		"security before probes carry credentials": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.Security = &v1alpha2.Security{AdminSecretRef: v1alpha2.LocalReference{Name: "admin"}}
 		}, "security: not supported"},
-		"kubernetes membership": {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Membership = v1alpha2.MembershipKubernetes }, "not supported"},
-		"no CPU":                {func(i *v1alpha2.OpenSearchServerless) { delete(i.Spec.Search.Resources.Requests, corev1.ResourceCPU) }, "CPU request"},
+		"name with a dot":         {func(i *v1alpha2.OpenSearchServerless) { i.Name = "prod.search" }, "metadata.name"},
+		"name with a digit first": {func(i *v1alpha2.OpenSearchServerless) { i.Name = "1st" }, "metadata.name"},
+		"name too long":           {func(i *v1alpha2.OpenSearchServerless) { i.Name = strings.Repeat("a", 43) }, "metadata.name"},
+		"longest name":            {func(i *v1alpha2.OpenSearchServerless) { i.Name = strings.Repeat("a", 42) }, ""},
+		"kubernetes membership":   {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Membership = v1alpha2.MembershipKubernetes }, "not supported"},
+		"no CPU":                  {func(i *v1alpha2.OpenSearchServerless) { delete(i.Spec.Search.Resources.Requests, corev1.ResourceCPU) }, "CPU request"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

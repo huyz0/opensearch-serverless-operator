@@ -184,7 +184,7 @@ func (r *Reconciler) ensureConfigMap(ctx context.Context, want *corev1.ConfigMap
 	var have corev1.ConfigMap
 	err := r.Get(ctx, client.ObjectKeyFromObject(want), &have)
 	if apierrors.IsNotFound(err) {
-		return r.Create(ctx, want)
+		return ignoreExists(r.Create(ctx, want))
 	}
 	if err != nil {
 		return err
@@ -262,7 +262,7 @@ func (r *Reconciler) applyService(ctx context.Context, want *corev1.Service) err
 	var have corev1.Service
 	err := r.Get(ctx, client.ObjectKeyFromObject(want), &have)
 	if apierrors.IsNotFound(err) {
-		return r.Create(ctx, want)
+		return ignoreExists(r.Create(ctx, want))
 	}
 	if err != nil {
 		return err
@@ -284,7 +284,7 @@ func (r *Reconciler) applyPDB(ctx context.Context, want *policyv1.PodDisruptionB
 	var have policyv1.PodDisruptionBudget
 	err := r.Get(ctx, client.ObjectKeyFromObject(want), &have)
 	if apierrors.IsNotFound(err) {
-		return r.Create(ctx, want)
+		return ignoreExists(r.Create(ctx, want))
 	}
 	if err != nil {
 		return err
@@ -397,4 +397,13 @@ func (r *Reconciler) setCondition(instance *v1alpha2.OpenSearchServerless, kind 
 
 func statusEqual(a, b *v1alpha2.OpenSearchServerlessStatus) bool {
 	return equality.Semantic.DeepEqual(a, b)
+}
+
+// ignoreExists treats a create that lost to one the cache has not shown yet
+// as done; the next pass reads the object and checks it.
+func ignoreExists(err error) error {
+	if apierrors.IsAlreadyExists(err) {
+		return nil
+	}
+	return err
 }

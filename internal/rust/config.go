@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,12 +61,19 @@ var knownNodeSettings = func() map[string]bool {
 	return known
 }()
 
+// instanceName keeps every derived name valid: <name>-transport as a Service
+// name, <name>-<role>-<10 hex> as a ConfigMap name and the name as a label.
+var instanceName = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,40}[a-z0-9])?$`)
+
 // Validate reports spec errors the API server cannot check and the node would
 // stop at boot for: node setting keys the pinned oss-node does not read, a key
 // that is both a value and a group, a placeholder the Pod cannot resolve, and
 // membership keys in clusterSettings.
 func Validate(instance *v1alpha2.OpenSearchServerless) error {
 	spec := &instance.Spec
+	if !instanceName.MatchString(instance.Name) {
+		return fmt.Errorf("metadata.name: %q must be a DNS label of at most 42 characters, starting with a letter, so the Service, ConfigMap and label names built from it stay valid", instance.Name)
+	}
 	if spec.Membership == v1alpha2.MembershipKubernetes {
 		return fmt.Errorf("membership: kubernetes is not supported by this operator version yet")
 	}
