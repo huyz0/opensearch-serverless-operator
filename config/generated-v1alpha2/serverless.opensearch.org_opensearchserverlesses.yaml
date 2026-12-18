@@ -252,7 +252,7 @@ spec:
                         && !k.startsWith('index.'))
                     - message: setting keys are dotted names of letters, digits, '_',
                         '-' and '.'
-                      rule: self.all(k, k.matches('^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$'))
+                      rule: self.all(k, size(k) <= 255 && k.matches('^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$'))
                   pageCache:
                     description: PageCache sizes the node's disk page-cache tier.
                     properties:
@@ -459,7 +459,7 @@ spec:
                     && !k.startsWith('index.'))
                 - message: setting keys are dotted names of letters, digits, '_',
                     '-' and '.'
-                  rule: self.all(k, k.matches('^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$'))
+                  rule: self.all(k, size(k) <= 255 && k.matches('^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$'))
               plugins:
                 items:
                   description: Plugin installs one oss-node plugin from a digest-pinned
@@ -530,7 +530,7 @@ spec:
                         && !k.startsWith('index.'))
                     - message: setting keys are dotted names of letters, digits, '_',
                         '-' and '.'
-                      rule: self.all(k, k.matches('^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$'))
+                      rule: self.all(k, size(k) <= 255 && k.matches('^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$'))
                   pageCache:
                     description: PageCache sizes the node's disk page-cache tier.
                     properties:
@@ -746,7 +746,7 @@ spec:
                     && !k.startsWith('index.'))
                 - message: setting keys are dotted names of letters, digits, '_',
                     '-' and '.'
-                  rule: self.all(k, k.matches('^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$'))
+                  rule: self.all(k, size(k) <= 255 && k.matches('^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$'))
               security:
                 description: Security turns on the node's security plugin when present.
                 properties:

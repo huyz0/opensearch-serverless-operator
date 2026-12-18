@@ -136,8 +136,10 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   to `clusterSettings`. It also refuses a key set both plainly and as a
   secret. The operator checks every `serverless.node.*` key against the node
   settings table of the oss-node revision it was built and tested with, and a
-  key that is a parent of one it renders, and reports `InvalidSpec`, since
-  either would stop the node at boot. Other keys pass through, and the node
+  rendered key set for any key that is both a value and a group (`foo` with
+  `foo.bar`, across instance, pool and operator keys), and values for an
+  unclosed `${` or a `${VAR}` the Pod does not define, and reports
+  `InvalidSpec`, since each would stop the node at boot. Other keys pass through, and the node
   logs any it ignores.
 - **Path-style addressing.** The node's S3 client always addresses the bucket
   by path, so the API has no switch for it.
@@ -193,7 +195,11 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
 - **Membership.** With `kubernetes`, the operator creates a headless Service
   that publishes not-ready addresses and has a port named `transport`. It also
   creates a ServiceAccount with a Role to get, list and watch EndpointSlices
-  for the Pods, and sets `serverless.membership.kubernetes.service`.
+  for the Pods. `serverless.membership.provider`,
+  `serverless.membership.kubernetes.service` and
+  `serverless.membership.kubernetes.pod_name_is_node_id` are cluster settings
+  the node reads once at start, so the operator must persist them before the
+  first Pod boots; slice 5 designs that ordering.
 - **Deletion** removes Pods, Services, PDBs, ConfigMaps and the runtime
   ServiceAccount and Role. It never touches the bucket or the user's Secrets.
   The `<instance-uid>/` prefix stays in the bucket. Removing it is the
@@ -266,3 +272,8 @@ at boot when they appear in `opensearch.yml`, and `pathStyleAccess` had no
 node setting behind it. Both sets of points are taken: node settings now
 refuse `serverless.*` keys outside `serverless.node.` and `index.*` keys,
 `pathStyleAccess` is gone, and the tightenings are in.
+
+The two reviews disagreed, so a third decided: merge. It found no bug left
+and suggested a stricter key pattern (no empty segments), which is in, and
+controller checks for keys that are both a value and a group and for bad
+`${VAR}` placeholders, which the rules above now list.

@@ -198,6 +198,9 @@ func TestAPIServerRefusesInvalidInstances(t *testing.T) {
 			i.Spec.NodeSettings = nil
 			i.Spec.SecretSettings = v1alpha2.SecretSettings{"serverless.node.jobs": {SecretRef: v1alpha2.LocalReference{Name: "x"}, Key: "k"}}
 		}, "not both"},
+		"setting key with an empty segment": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.NodeSettings = v1alpha2.NodeSettings{"a..b": "c"}
+		}, "dotted names"},
 		"no pool": {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Ingest = nil }, "at least one of ingest and search"},
 		"floor above replicas": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.Ingest.Zones[0] = v1alpha2.Zone{Name: "zone-a", Replicas: 1, MinServing: 2}
