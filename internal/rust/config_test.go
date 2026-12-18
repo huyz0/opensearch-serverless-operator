@@ -160,6 +160,7 @@ func TestOwnedNodeKeysAreNodeSettings(t *testing.T) {
 	i.Spec.Edge = &v1alpha2.Edge{TLS: &v1alpha2.EdgeTLS{Port: 9443, SecretRef: v1alpha2.LocalReference{Name: "t"}, ClientCASecretRef: &v1alpha2.LocalReference{Name: "c"}},
 		H2C: &v1alpha2.Listener{Port: 9201}, GRPC: &v1alpha2.Listener{Port: 9202}, H3: &v1alpha2.Listener{Port: 9443}}
 	i.Spec.Plugins = []v1alpha2.Plugin{{Name: "p1", Image: "x@sha256:" + strings.Repeat("b", 64)}}
+	i.Spec.PluginPolicy = &apiextensionsv1.JSON{Raw: []byte(`{"plugins":[]}`)}
 	owned := map[string]bool{}
 	for _, k := range v1alpha2.OwnedSettingKeys {
 		owned[k] = true

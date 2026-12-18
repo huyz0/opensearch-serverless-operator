@@ -269,6 +269,11 @@ func (in *OpenSearchServerlessSpec) DeepCopyInto(out *OpenSearchServerlessSpec) 
 		*out = make([]Plugin, len(*in))
 		copy(*out, *in)
 	}
+	if in.PluginPolicy != nil {
+		in, out := &in.PluginPolicy, &out.PluginPolicy
+		*out = new(apiextensionsv1.JSON)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.Ingest != nil {
 		in, out := &in.Ingest, &out.Ingest
 		*out = new(Pool)

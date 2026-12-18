@@ -472,10 +472,28 @@ spec:
                 - message: setting keys are dotted names of letters, digits, '_',
                     '-' and '.'
                   rule: self.all(k, size(k) <= 255 && k.matches('^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$'))
+              pluginPolicy:
+                description: |-
+                  PluginPolicy is the node's plugin policy, the JSON object
+                  {"plugins": [...]} the node reads as serverless.node.plugins: each
+                  plugin's tier, grants and routes. A native library's path lies under
+                  /etc/oss-plugins/<name>/ of a plugins entry; WASM modules come from the
+                  store and gRPC plugins name an endpoint, so neither needs an image.
+                  Changing it replaces Pods: the node never replaces a loaded library.
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
               plugins:
+                description: |-
+                  Plugins are the images that carry native plugin libraries. Each must be
+                  named by a library path in pluginPolicy.
                 items:
-                  description: Plugin installs one oss-node plugin from a digest-pinned
-                    OCI image.
+                  description: |-
+                    Plugin delivers one plugin's files from a digest-pinned OCI image. The
+                    image keeps them, world-readable, under /plugin/, which an init container
+                    copies as uid 10001, regular
+                    files only, to PluginsDir/<name>/ read-only in the node; the image's own
+                    code never runs. The node checks each library against the policy's
+                    sha256 or signature before loading it.
                   properties:
                     image:
                       pattern: ^.+@sha256:[a-f0-9]{64}$

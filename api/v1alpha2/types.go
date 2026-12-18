@@ -35,6 +35,10 @@ const (
 	MembershipKubernetes = "kubernetes"
 )
 
+// PluginsDir is the directory each entry of spec.plugins is copied under, as
+// PluginsDir/<name>, so the plugin policy can name its libraries.
+const PluginsDir = "/etc/oss-plugins"
+
 // FilesDir is the directory each entry of spec.files is mounted under, as
 // FilesDir/<name>.
 const FilesDir = "/etc/oss-files"
@@ -159,7 +163,12 @@ type Security struct {
 	AdminSecretRef LocalReference `json:"adminSecretRef"`
 }
 
-// Plugin installs one oss-node plugin from a digest-pinned OCI image.
+// Plugin delivers one plugin's files from a digest-pinned OCI image. The
+// image keeps them, world-readable, under /plugin/, which an init container
+// copies as uid 10001, regular
+// files only, to PluginsDir/<name>/ read-only in the node; the image's own
+// code never runs. The node checks each library against the policy's
+// sha256 or signature before loading it.
 type Plugin struct {
 	// +required
 	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9_-]{1,40}$`
@@ -297,11 +306,23 @@ type OpenSearchServerlessSpec struct {
 	// Security turns on the node's security plugin when present.
 	// +optional
 	Security *Security `json:"security,omitempty"`
+	// Plugins are the images that carry native plugin libraries. Each must be
+	// named by a library path in pluginPolicy.
 	// +optional
 	// +kubebuilder:validation:MaxItems=32
 	// +listType=map
 	// +listMapKey=name
 	Plugins []Plugin `json:"plugins,omitempty"`
+	// PluginPolicy is the node's plugin policy, the JSON object
+	// {"plugins": [...]} the node reads as serverless.node.plugins: each
+	// plugin's tier, grants and routes. A native library's path lies under
+	// /etc/oss-plugins/<name>/ of a plugins entry; WASM modules come from the
+	// store and gRPC plugins name an endpoint, so neither needs an image.
+	// Changing it replaces Pods: the node never replaces a loaded library.
+	// +optional
+	// +kubebuilder:validation:Type=object
+	// +kubebuilder:pruning:PreserveUnknownFields
+	PluginPolicy *apiextensionsv1.JSON `json:"pluginPolicy,omitempty"`
 	// Ingest is the pool of ingest nodes, which own the write logs.
 	// +optional
 	Ingest *Pool `json:"ingest,omitempty"`
