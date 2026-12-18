@@ -237,8 +237,8 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   `opensearch-serverless node:` refusals, without control characters and cut
   to 300 bytes; for OOMKilled and similar they give the reason instead. Status
   is readable by more users than Pod logs, so a node refusal that echoes a
-  setting value would show it there; the node's refusals name keys, and a
-  secret-valued setting should stay that way.
+  setting value would show it there. Follow-up: check that the node's boot
+  refusals never quote a value, and pin that with a node-side test.
 - **Membership.** With `kubernetes`, the operator creates a headless Service
   that publishes not-ready addresses and has a port named `transport`. It also
   creates a ServiceAccount with a Role to get, list and watch EndpointSlices
