@@ -65,7 +65,7 @@ func copyFile(source, target string, info fs.FileInfo, budget *int64) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }() // read only: a close error loses nothing
 	mode := fs.FileMode(0o444)
 	if info.Mode()&0o111 != 0 {
 		mode = 0o555

@@ -37,11 +37,13 @@ func NodeAccess(instance *v1alpha2.OpenSearchServerless) []client.Object {
 	}
 }
 
-// ensureNodeAccess makes sure the node's membership access exists, every
-// pass: a deleted ServiceAccount would stop every Pod create, and a deleted
-// Role every node boot. Membership cannot change, so the objects are never
-// updated or pruned; the owner reference removes them with the instance. An
-// existing object must be this instance's and grant what NodeAccess grants.
+// ensureNodeAccess makes sure the node's membership access exists and
+// grants what NodeAccess grants, once recheckEvery has passed since the last
+// check and after a failed Pod create: a deleted ServiceAccount would stop
+// every Pod create, and a deleted or edited Role every node boot. An edited
+// grant is put back. Membership cannot change, so the objects are never
+// pruned; the owner reference removes them with the instance. An object of
+// the same name that is not this instance's is refused.
 func (r *Reconciler) ensureNodeAccess(ctx context.Context, instance *v1alpha2.OpenSearchServerless) error {
 	objects := NodeAccess(instance)
 	if len(objects) == 0 {
@@ -55,31 +57,69 @@ func (r *Reconciler) ensureNodeAccess(ctx context.Context, instance *v1alpha2.Op
 	for _, want := range objects {
 		have := want.DeepCopyObject().(client.Object)
 		err := r.Direct.Get(ctx, client.ObjectKeyFromObject(want), have)
+		kind := kindOf(want)
 		if apierrors.IsNotFound(err) {
 			if err := ignoreExists(r.Create(ctx, want)); err != nil {
-				return fmt.Errorf("create %T %s: %w", want, want.GetName(), err)
+				return fmt.Errorf("create %s %s: %w", kind, want.GetName(), err)
 			}
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		if !ownedBy(have, want) || !sameGrant(have, want) {
-			return fmt.Errorf("%T %s exists and is not this instance's", want, want.GetName())
+		if !ownedBy(have, want) {
+			return fmt.Errorf("%s %s exists and is not this instance's", kind, want.GetName())
+		}
+		if err := r.restoreGrant(ctx, have, want); err != nil {
+			return fmt.Errorf("restore %s %s: %w", kind, want.GetName(), err)
 		}
 	}
 	r.memo.with(instance, func(im *instanceMemo) { im.accessAt = now })
 	return nil
 }
 
-// sameGrant compares what a Role or RoleBinding grants.
-func sameGrant(have, want client.Object) bool {
+// restoreGrant puts back what an owned Role or RoleBinding grants when
+// someone edited it. A RoleBinding's roleRef cannot change in place, so a
+// binding to another Role is deleted and created again; until the create
+// lands, a node that lists EndpointSlices gets 403 and retries. If the name
+// is taken again before the create, the error requeues the pass rather than
+// trusting a binding nobody checked.
+func (r *Reconciler) restoreGrant(ctx context.Context, have, want client.Object) error {
 	switch w := want.(type) {
 	case *rbacv1.Role:
-		return reflect.DeepEqual(have.(*rbacv1.Role).Rules, w.Rules)
+		h := have.(*rbacv1.Role)
+		if reflect.DeepEqual(h.Rules, w.Rules) {
+			return nil
+		}
+		h.Rules = w.Rules
+		return r.Update(ctx, h)
 	case *rbacv1.RoleBinding:
 		h := have.(*rbacv1.RoleBinding)
-		return h.RoleRef == w.RoleRef && reflect.DeepEqual(h.Subjects, w.Subjects)
+		if h.RoleRef != w.RoleRef {
+			uid := h.UID
+			if err := r.Delete(ctx, h, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+				return err
+			}
+			return r.Create(ctx, w)
+		}
+		if reflect.DeepEqual(h.Subjects, w.Subjects) {
+			return nil
+		}
+		h.Subjects = w.Subjects
+		return r.Update(ctx, h)
 	}
-	return true
+	return nil
+}
+
+// kindOf names a membership access object's kind for messages.
+func kindOf(obj client.Object) string {
+	switch obj.(type) {
+	case *corev1.ServiceAccount:
+		return "ServiceAccount"
+	case *rbacv1.Role:
+		return "Role"
+	case *rbacv1.RoleBinding:
+		return "RoleBinding"
+	}
+	return "object"
 }

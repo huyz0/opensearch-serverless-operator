@@ -31,10 +31,8 @@ func crashing(groups []Group, revision string) string {
 			if _, ready := readySince(pod); ready {
 				continue
 			}
-			for _, c := range pod.Status.Conditions {
-				if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable {
-					return "Pod " + pod.Name + " cannot be scheduled: " + clean(c.Message)
-				}
+			if c := unscheduledBecause(pod); c != nil {
+				return "Pod " + pod.Name + " cannot be scheduled: " + clean(c.Message)
 			}
 			statuses := append(append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...), pod.Status.ContainerStatuses...)
 			for _, c := range statuses {

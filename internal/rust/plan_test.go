@@ -295,3 +295,23 @@ func TestPlanRollsIngestZonesOneAtATime(t *testing.T) {
 		pod("oldB", "ingest", "b", "old", 1, 2), pod("s1", "search", "a", "old", 1, 2))
 	expect(t, got, ActionWait, "WaitingForPodToSettle", "newA")
 }
+
+func TestPlanDrainsOneWriterAtATimeAcrossZones(t *testing.T) {
+	i := planInstance(map[string]map[string]v1alpha2.Zone{"ingest": {"a": {Replicas: 1, MinServing: 1}, "b": {Replicas: 1, MinServing: 1}}})
+	// Zone b, later in order and fully rolled, still drains a writer: zone a
+	// must not retire one of its own meanwhile.
+	got := plan(i, pod("oldA", "ingest", "a", "old", 1, 2), pod("newA", "ingest", "a", "new", 50, 51),
+		pod("newB", "ingest", "b", "new", 50, 51), deleting(pod("goneB", "ingest", "b", "old", 1, 2)))
+	expect(t, got, ActionWait, "WaitingForDrain", "")
+	if got.Zone != "b" {
+		t.Fatalf("waited on %s", got.Zone)
+	}
+	// Nor scale one down.
+	i = planInstance(map[string]map[string]v1alpha2.Zone{"ingest": {"a": {Replicas: 1}, "b": {Replicas: 1, MinServing: 1}}})
+	got = plan(i, pod("a1", "ingest", "a", "new", 1, 2), pod("a2", "ingest", "a", "new", 3, 4),
+		pod("newB", "ingest", "b", "new", 50, 51), deleting(pod("goneB", "ingest", "b", "old", 1, 2)))
+	expect(t, got, ActionWait, "WaitingForDrain", "")
+	if got.Zone != "b" {
+		t.Fatalf("scale-down waited on %s", got.Zone)
+	}
+}

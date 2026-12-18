@@ -301,7 +301,7 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   revision, then forward after the repeat PUT. kubernetes needs an ingest
   pool; without one the operator refuses the spec.
 - **Deletion** removes Pods, Services, PDBs, ConfigMaps and the runtime
-  ServiceAccount and Role. It never touches the bucket or the user's Secrets.
+  ServiceAccount, Role and RoleBinding. It never touches the bucket or the user's Secrets.
   The `<instance-uid>/` prefix stays in the bucket. Removing it is the
   platform's job and is documented.
 
@@ -496,9 +496,14 @@ Pods per instance. Now:
   read selects on too; the operator puts back that label if someone removes
   it from a ConfigMap, Service or PDB. A create that finds its name taken
   reads the object directly and checks its owner.
-- The pinned Secrets and the node's membership access are re-read on the
-  first pass 30 s (`recheckEvery`) after the last read, on any spec change,
-  before each Pod create, and after a failed create. Rotating by a new name
+- The pinned Secrets are re-read on the first pass 30 s (`recheckEvery`)
+  after the last read, on any spec change, before each Pod create, and after
+  a failed create. The node's membership access (ServiceAccount, Role,
+  RoleBinding) is checked on the first pass 30 s after the last check and
+  after a failed create; an edited Role or RoleBinding is put back, and a
+  RoleBinding whose roleRef was changed is deleted and recreated, since
+  roleRef cannot be edited; in between, a node listing EndpointSlices gets
+  403 and retries. Rotating by a new name
   (the configure guide) is seen at once. A Secret replaced under the same
   name is seen on the first pass 30 s later, and until then a settings PUT
   may still send the old admin password.

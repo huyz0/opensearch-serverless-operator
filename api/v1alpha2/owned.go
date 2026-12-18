@@ -1,10 +1,9 @@
 package v1alpha2
 
-// OwnedSettingKeys are the node settings the operator sets itself. Other
-// serverless.* keys outside serverless.node. are cluster settings, which a
-// separate rule keeps out of node settings. The CEL
+// OwnedSettingKeys are the node settings the operator sets itself. The CEL
 // rule on NodeSettings and SecretSettings refuses them, and a test holds the
-// rule and these lists to the same keys.
+// rule to this list. Other serverless.* keys outside serverless.node. are
+// cluster settings, refused by a separate rule.
 var OwnedSettingKeys = []string{
 	"node.name",
 	"cluster.name",

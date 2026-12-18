@@ -21,7 +21,8 @@ import (
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
 )
 
-// Condition types and the requeue period while work is in flight.
+// Condition types, and the requeue periods while work is in flight and once
+// settled.
 const (
 	ConditionReady       = "Ready"
 	ConditionProgressing = "Progressing"
@@ -34,13 +35,14 @@ const (
 type Reconciler struct {
 	client.Client
 	// Settings persists spec.clusterSettings; SetupWithManager defaults it.
-	Settings SettingsClient
+	Settings settingsClient
 	// memo is what passes remember per instance.
 	memo memo
 	// Direct reads around the cache: Secrets, so the operator needs get on
-	// Secrets and never list or watch; the Pods a pass plans from while the
-	// cache does not yet show its last Pod change; and an object a create
-	// found already there, which the label-filtered cache may not hold.
+	// Secrets and never list or watch; the Pods a pass plans a Pod change
+	// from; an object a create found already there, which the label-filtered
+	// cache may not hold; and the membership ServiceAccount, Role and
+	// RoleBinding, which are not cached.
 	Direct client.Reader
 	// Now is the clock; tests replace it.
 	Now func() time.Time
@@ -332,10 +334,10 @@ func (r *Reconciler) ensureConfigMap(ctx context.Context, want *corev1.ConfigMap
 	if !ownedBy(&have, want) || have.Data["opensearch.yml"] != want.Data["opensearch.yml"] {
 		return fmt.Errorf("ConfigMap %s exists and is not this instance's rendered file", want.Name)
 	}
-	if !equalStrings(have.Labels, want.Labels) {
+	if labels, changed := withLabels(have.Labels, want.Labels); changed {
 		// Without them the cache cannot see it; labels stay editable on an
 		// immutable ConfigMap.
-		have.Labels = want.Labels
+		have.Labels = labels
 		return r.Update(ctx, &have)
 	}
 	return nil
@@ -415,15 +417,16 @@ func (r *Reconciler) applyService(ctx context.Context, want *corev1.Service) err
 		return err
 	}
 	if !ownedBy(&have, want) {
-		return fmt.Errorf("Service %s exists and is not owned by this instance", want.Name)
+		return fmt.Errorf("the Service %s exists and is not owned by this instance", want.Name)
 	}
 	changed := !equalStrings(have.Spec.Selector, want.Spec.Selector) || !equalPorts(have.Spec.Ports, want.Spec.Ports) ||
-		have.Spec.PublishNotReadyAddresses != want.Spec.PublishNotReadyAddresses || !equalStrings(have.Labels, want.Labels)
-	if !changed {
+		have.Spec.PublishNotReadyAddresses != want.Spec.PublishNotReadyAddresses
+	labels, relabel := withLabels(have.Labels, want.Labels)
+	if !changed && !relabel {
 		return nil
 	}
 	have.Spec.Selector, have.Spec.Ports, have.Spec.PublishNotReadyAddresses, have.Labels =
-		want.Spec.Selector, want.Spec.Ports, want.Spec.PublishNotReadyAddresses, want.Labels
+		want.Spec.Selector, want.Spec.Ports, want.Spec.PublishNotReadyAddresses, labels
 	return r.Update(ctx, &have)
 }
 
@@ -438,20 +441,44 @@ func (r *Reconciler) applyPDB(ctx context.Context, want *policyv1.PodDisruptionB
 		return err
 	}
 	if !ownedBy(&have, want) {
-		return fmt.Errorf("PodDisruptionBudget %s exists and is not owned by this instance", want.Name)
+		return fmt.Errorf("the PodDisruptionBudget %s exists and is not owned by this instance", want.Name)
 	}
+	labels, relabel := withLabels(have.Labels, want.Labels)
 	if have.Spec.MinAvailable != nil && *have.Spec.MinAvailable == *want.Spec.MinAvailable &&
-		have.Spec.Selector != nil && equalStrings(have.Spec.Selector.MatchLabels, want.Spec.Selector.MatchLabels) &&
-		equalStrings(have.Labels, want.Labels) {
+		have.Spec.Selector != nil && equalStrings(have.Spec.Selector.MatchLabels, want.Spec.Selector.MatchLabels) && !relabel {
 		return nil
 	}
-	have.Spec.MinAvailable, have.Spec.Selector, have.Labels = want.Spec.MinAvailable, want.Spec.Selector, want.Labels
+	have.Spec.MinAvailable, have.Spec.Selector, have.Labels = want.Spec.MinAvailable, want.Spec.Selector, labels
 	return r.Update(ctx, &have)
 }
 
 func ownedBy(have, want metav1.Object) bool {
 	owner := metav1.GetControllerOf(have)
 	return owner != nil && owner.UID == want.GetOwnerReferences()[0].UID
+}
+
+// withLabels is have with every label of want set to want's value, and
+// whether that changed anything. Labels other tools add are kept, and so is
+// a label the operator once set and no longer sets: it cannot tell the two
+// apart.
+func withLabels(have, want map[string]string) (map[string]string, bool) {
+	changed := false
+	for k, v := range want {
+		if have[k] != v {
+			changed = true
+		}
+	}
+	if !changed {
+		return have, false
+	}
+	out := make(map[string]string, len(have)+len(want))
+	for k, v := range have {
+		out[k] = v
+	}
+	for k, v := range want {
+		out[k] = v
+	}
+	return out, true
 }
 
 func equalStrings(a, b map[string]string) bool {

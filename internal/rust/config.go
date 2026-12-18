@@ -69,10 +69,12 @@ var knownNodeSettings = func() map[string]bool {
 // name, <name>-<role>-<10 hex> as a ConfigMap name and the name as a label.
 var instanceName = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,40}[a-z0-9])?$`)
 
-// Validate reports spec errors the API server cannot check and the node would
-// stop at boot for: node setting keys the pinned oss-node does not read, a key
-// that is both a value and a group, a placeholder the Pod cannot resolve, and
-// membership keys in clusterSettings.
+// Validate reports spec errors the API server cannot check, most of which
+// the node would stop at boot for: the instance name, the plugin policy,
+// node setting keys the pinned oss-node does not read, a key that is both a
+// value and a group, a placeholder the Pod cannot resolve, and cluster
+// settings that are objects or membership keys. It repeats the CPU and
+// memory request rule of the CRD for objects admitted before it.
 func Validate(instance *v1alpha2.OpenSearchServerless) error {
 	spec := &instance.Spec
 	if !instanceName.MatchString(instance.Name) {
@@ -102,7 +104,7 @@ func Validate(instance *v1alpha2.OpenSearchServerless) error {
 		}
 		memory := pool.Resources.Requests[corev1.ResourceMemory]
 		if bytes, ok := memory.AsInt64(); !ok || bytes < minMemory {
-			return fmt.Errorf("%s.resources: a memory request of at least 768Mi is required", role)
+			return fmt.Errorf("%s.resources: a memory request of at least %dMi is required", role, minMemory>>20)
 		}
 		settings := nodeSettings(instance, role)
 		for _, key := range podArgSettings {
@@ -285,11 +287,11 @@ func NodeConfig(instance *v1alpha2.OpenSearchServerless, role string) string {
 const podTemplateVersion = "v2"
 
 // Revision hashes everything that is fixed when a Pod starts: the image, each
-// pool's rendered file and Pod template inputs, and the pinned credentials.
+// pool's rendered file and Pod template inputs, and the pinned Secret UIDs.
 // Cluster settings and replica counts are not part of it. The leading
 // template version changes when NodePod changes what every Pod gets, such as
 // a new probe, so running Pods roll onto it.
-func Revision(instance *v1alpha2.OpenSearchServerless, credentialsUID string) string {
+func Revision(instance *v1alpha2.OpenSearchServerless, pinnedUIDs string) string {
 	h := sha256.New()
 	write := func(parts ...string) {
 		for _, p := range parts {
@@ -298,7 +300,7 @@ func Revision(instance *v1alpha2.OpenSearchServerless, credentialsUID string) st
 		}
 	}
 	spec := &instance.Spec
-	write(podTemplateVersion, spec.Image, credentialsUID, spec.Membership)
+	write(podTemplateVersion, spec.Image, pinnedUIDs, spec.Membership)
 	if spec.Membership == v1alpha2.MembershipKubernetes && instance.Status.Membership == spec.Membership {
 		write("membership-persisted")
 	}
