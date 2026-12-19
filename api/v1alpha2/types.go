@@ -267,7 +267,7 @@ type Zone struct {
 // PageCache sizes the node's disk page-cache tier and says where it lives.
 // +kubebuilder:validation:XValidation:rule="!has(self.size) || quantity(string(self.size)).compareTo(quantity('1Mi')) >= 0",message="pageCache.size is at least 1Mi"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.volume) || oldSelf.volume.type != 'Persistent' || !has(self.volume) || self.volume.type != 'Persistent' || (has(self.size) ? quantity(string(self.size)) : quantity('1Gi')).compareTo(has(oldSelf.size) ? quantity(string(oldSelf.size)) : quantity('1Gi')) >= 0",message="a Persistent page cache can grow but not shrink: its disks cannot"
-// +kubebuilder:validation:XValidation:rule="!has(oldSelf.volume) || oldSelf.volume.type != 'Persistent' || !has(self.volume) || self.volume.type != 'Persistent' || (has(self.volume.storageClassName) ? self.volume.storageClassName : '') == (has(oldSelf.volume.storageClassName) ? oldSelf.volume.storageClassName : '')",message="a Persistent page cache keeps its storageClassName; switch to EmptyDir and back to change it"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.volume) || oldSelf.volume.type != 'Persistent' || !has(self.volume) || self.volume.type != 'Persistent' || (has(self.volume.storageClassName) == has(oldSelf.volume.storageClassName) && (!has(self.volume.storageClassName) || self.volume.storageClassName == oldSelf.volume.storageClassName))",message="a Persistent page cache keeps its storageClassName; switch to EmptyDir and back to change it"
 type PageCache struct {
 	// Size is the tier's size: the sizeLimit of its emptyDir, or the size
 	// its volume is made a little larger than. Default 1Gi.
@@ -298,7 +298,13 @@ const (
 // the same shards, and the node keeps its tier across a clean stop
 // (serverless.node.page_cache_keep), so it starts warm. Ephemeral and
 // Persistent need a StorageClass whose volumeBindingMode is
-// WaitForFirstConsumer, so each disk is made in the zone its Pod runs in.
+// WaitForFirstConsumer, so each disk is made in the zone its Pod runs in,
+// and Persistent needs a CSI driver with ReadWriteOncePod (Kubernetes 1.29
+// and later). Persistent is meant for network disks (EBS, Persistent Disk,
+// Hyperdisk): a local disk is lost with its node, and a slot whose Pod
+// cannot schedule on its disk's node for two minutes is given a new disk.
+// A slot's Pod is named <instance>-<role>-<8 hex>-<slot>; keep instance
+// names to 45 characters or fewer so it fits a 63-character host name.
 // +kubebuilder:validation:XValidation:rule="self.type != 'EmptyDir' || !has(self.storageClassName)",message="storageClassName is for Ephemeral and Persistent volumes"
 type PageCacheVolume struct {
 	// Type is EmptyDir, Ephemeral or Persistent.
@@ -309,6 +315,7 @@ type PageCacheVolume struct {
 	// StorageClassName names the class of Ephemeral and Persistent volumes.
 	// Unset, the cluster's default class.
 	// +optional
+	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	StorageClassName *string `json:"storageClassName,omitempty"`
 }

@@ -317,6 +317,7 @@ spec:
                               StorageClassName names the class of Ephemeral and Persistent volumes.
                               Unset, the cluster's default class.
                             maxLength: 253
+                            minLength: 1
                             type: string
                           type:
                             default: EmptyDir
@@ -346,9 +347,9 @@ spec:
                         switch to EmptyDir and back to change it
                       rule: '!has(oldSelf.volume) || oldSelf.volume.type != ''Persistent''
                         || !has(self.volume) || self.volume.type != ''Persistent''
-                        || (has(self.volume.storageClassName) ? self.volume.storageClassName
-                        : '''') == (has(oldSelf.volume.storageClassName) ? oldSelf.volume.storageClassName
-                        : '''')'
+                        || (has(self.volume.storageClassName) == has(oldSelf.volume.storageClassName)
+                        && (!has(self.volume.storageClassName) || self.volume.storageClassName
+                        == oldSelf.volume.storageClassName))'
                   resources:
                     description: |-
                       Resources must request CPU and at least 768Mi of memory; limits alone
@@ -951,6 +952,7 @@ spec:
                               StorageClassName names the class of Ephemeral and Persistent volumes.
                               Unset, the cluster's default class.
                             maxLength: 253
+                            minLength: 1
                             type: string
                           type:
                             default: EmptyDir
@@ -980,9 +982,9 @@ spec:
                         switch to EmptyDir and back to change it
                       rule: '!has(oldSelf.volume) || oldSelf.volume.type != ''Persistent''
                         || !has(self.volume) || self.volume.type != ''Persistent''
-                        || (has(self.volume.storageClassName) ? self.volume.storageClassName
-                        : '''') == (has(oldSelf.volume.storageClassName) ? oldSelf.volume.storageClassName
-                        : '''')'
+                        || (has(self.volume.storageClassName) == has(oldSelf.volume.storageClassName)
+                        && (!has(self.volume.storageClassName) || self.volume.storageClassName
+                        == oldSelf.volume.storageClassName))'
                   resources:
                     description: |-
                       Resources must request CPU and at least 768Mi of memory; limits alone

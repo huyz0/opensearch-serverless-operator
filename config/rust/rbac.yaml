@@ -85,11 +85,13 @@ subjects:
 ---
 # Read before a Pod with a claimed page cache volume is made: the class must
 # bind WaitForFirstConsumer, or a disk may be made in another zone than its
-# Pod. Optional: without it the check is skipped.
+# Pod. Optional: without it the check is skipped. The names are cluster-wide:
+# an operator installed in another namespace renames both and the subject's
+# namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: oss-operator-storageclasses
+  name: oss-operator-storageclasses-oss-system
 rules:
   - apiGroups: [storage.k8s.io]
     resources: [storageclasses]
@@ -98,11 +100,12 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: oss-operator-storageclasses
+  name: oss-operator-storageclasses-oss-system
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: oss-operator-storageclasses
+  name: oss-operator-storageclasses-oss-system
 subjects:
   - kind: ServiceAccount
     name: oss-operator
+    namespace: oss-system

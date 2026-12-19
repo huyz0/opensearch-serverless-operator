@@ -100,7 +100,8 @@ func fullInstance(name string) *v1alpha2.OpenSearchServerless {
 	i.Spec.PluginPolicy = &apiextensionsv1.JSON{Raw: []byte(`{"plugins":[{"id":"my-plugin","tier":"native","library":"/etc/oss-plugins/my-plugin/libp.so","sha256":"` + strings.Repeat("a", 64) + `"}]}`)}
 	i.Spec.Ingest.Zones = []v1alpha2.Zone{{Name: "us-east-1a", Replicas: 2, MinServing: 1}, {Name: "us-east-1b", Replicas: 1}}
 	i.Spec.Ingest.NodeSettings = v1alpha2.NodeSettings{"serverless.node.jobs": "8"}
-	i.Spec.Ingest.PageCache = &v1alpha2.PageCache{Size: &size}
+	class := "gp3"
+	i.Spec.Ingest.PageCache = &v1alpha2.PageCache{Size: &size, Volume: &v1alpha2.PageCacheVolume{Type: v1alpha2.PageCachePersistent, StorageClassName: &class}}
 	i.Spec.Ingest.MinReadySeconds = &min
 	i.Spec.Ingest.NodeSelector = map[string]string{"pool": "oss"}
 	i.Spec.Ingest.Tolerations = []corev1.Toleration{{Key: "oss", Operator: corev1.TolerationOpExists}}
@@ -284,6 +285,73 @@ func TestAPIServerRefusesInvalidInstances(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("error %q does not mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func persistentCache(size, class string) *v1alpha2.PageCache {
+	q := resource.MustParse(size)
+	return &v1alpha2.PageCache{Size: &q, Volume: &v1alpha2.PageCacheVolume{Type: v1alpha2.PageCachePersistent, StorageClassName: &class}}
+}
+
+func TestAPIServerLetsAPersistentPageCacheGrowButNotShrinkOrChangeClass(t *testing.T) {
+	c := startAPIServer(t)
+	ctx := context.Background()
+	instance := validInstance("kept-cache")
+	instance.Spec.Ingest.PageCache = persistentCache("10Gi", "gp3")
+	if err := c.Create(ctx, instance); err != nil {
+		t.Fatal(err)
+	}
+	instance.Spec.Ingest.PageCache = persistentCache("20Gi", "gp3")
+	if err := c.Update(ctx, instance); err != nil {
+		t.Fatalf("growing refused: %v", err)
+	}
+	refused := func(cache *v1alpha2.PageCache, want string) {
+		t.Helper()
+		was := instance.Spec.Ingest.PageCache
+		instance.Spec.Ingest.PageCache = cache
+		err := c.Update(ctx, instance)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("updated: %v", err)
+		}
+		instance.Spec.Ingest.PageCache = was
+	}
+	refused(persistentCache("5Gi", "gp3"), "can grow but not shrink")
+	unset := persistentCache("1Gi", "gp3")
+	unset.Size = nil
+	refused(unset, "can grow but not shrink")
+	refused(persistentCache("20Gi", "standard"), "keeps its storageClassName")
+	// Through EmptyDir, the class and the size may change.
+	instance.Spec.Ingest.PageCache = &v1alpha2.PageCache{Volume: &v1alpha2.PageCacheVolume{Type: v1alpha2.PageCacheEmptyDir}}
+	if err := c.Update(ctx, instance); err != nil {
+		t.Fatalf("switching to EmptyDir refused: %v", err)
+	}
+	instance.Spec.Ingest.PageCache = persistentCache("5Gi", "standard")
+	if err := c.Update(ctx, instance); err != nil {
+		t.Fatalf("switching back refused: %v", err)
+	}
+}
+
+func TestAPIServerRefusesAClassWhereNoClaimIsMade(t *testing.T) {
+	c := startAPIServer(t)
+	empty, class := "", "gp3"
+	cases := map[string]struct {
+		volume v1alpha2.PageCacheVolume
+		want   string
+	}{
+		"emptydir-with-class": {v1alpha2.PageCacheVolume{Type: v1alpha2.PageCacheEmptyDir, StorageClassName: &class}, "storageClassName is for Ephemeral and Persistent volumes"},
+		"empty-class":         {v1alpha2.PageCacheVolume{Type: v1alpha2.PageCacheEphemeral, StorageClassName: &empty}, "storageClassName"},
+		"unknown-type":        {v1alpha2.PageCacheVolume{Type: "HostPath"}, "type"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			instance := validInstance(name)
+			volume := tc.volume
+			instance.Spec.Ingest.PageCache = &v1alpha2.PageCache{Volume: &volume}
+			err := c.Create(context.Background(), instance)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %v does not mention %q", err, tc.want)
 			}
 		})
 	}

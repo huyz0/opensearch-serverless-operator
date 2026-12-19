@@ -3,6 +3,7 @@ package rust
 import (
 	"sort"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -30,7 +31,8 @@ func SlotName(instance *v1alpha2.OpenSearchServerless, role, zone string, slot i
 	return instance.Name + "-" + role + "-" + shortHash(zone) + "-" + strconv.Itoa(slot)
 }
 
-// podSlot is the slot a Pod runs in, or noSlot.
+// podSlot is the slot a Pod's label says it runs in, or noSlot. The label
+// only orders removals; which slots are held is read from Pod names.
 func podSlot(pod *corev1.Pod) int {
 	if v, ok := pod.Labels[LabelSlot]; ok {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
@@ -40,15 +42,32 @@ func podSlot(pod *corev1.Pod) int {
 	return noSlot
 }
 
+// heldSlot is the slot a Pod of the role and zone holds by its name, or
+// noSlot: the name is the slot's, whatever its labels say, so it is what
+// keeps a second Pod out.
+func heldSlot(instance *v1alpha2.OpenSearchServerless, role, zone string, pod *corev1.Pod) int {
+	prefix := SlotName(instance, role, zone, 0)
+	prefix = prefix[:len(prefix)-1]
+	rest, ok := strings.CutPrefix(pod.Name, prefix)
+	if !ok {
+		return noSlot
+	}
+	n, err := strconv.Atoi(rest)
+	if err != nil || n < 0 || strconv.Itoa(n) != rest {
+		return noSlot
+	}
+	return n
+}
+
 // freeSlot is the lowest slot no Pod of the group holds. A Pod holds its
 // slot until its object is gone, terminating or lost included: its process
 // may still run behind a partitioned kubelet, and its disk may still be
 // attached. A roll's surge Pod so takes slot replicas, the spare, and each
 // later one the slot of the Pod retired before it, whose disk is warm.
-func freeSlot(pods []*corev1.Pod) int {
+func freeSlot(instance *v1alpha2.OpenSearchServerless, role, zone string, pods []*corev1.Pod) int {
 	held := map[int]bool{}
 	for _, pod := range pods {
-		if s := podSlot(pod); s != noSlot {
+		if s := heldSlot(instance, role, zone, pod); s != noSlot {
 			held[s] = true
 		}
 	}
@@ -162,7 +181,9 @@ func surplusClaims(instance *v1alpha2.OpenSearchServerless, claims []*corev1.Per
 		slot, err := strconv.Atoi(slotLabel)
 		zone, inSpec := instance.Spec.Pool(role).Zone(zoneName)
 		keep := false
-		if err == nil && inSpec && slot >= 0 && slot <= int(zone.Replicas) {
+		// Slots 0..replicas: the spare (replicas) is where a roll's surge
+		// Pod goes. A zone scaled to zero keeps no disk.
+		if err == nil && inSpec && slot >= 0 && zone.Replicas > 0 && slot <= int(zone.Replicas) {
 			for _, want := range SlotClaims(instance, role, zoneName, slot) {
 				keep = keep || claim.Name == want.Name
 			}

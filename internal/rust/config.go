@@ -338,8 +338,9 @@ func PoolRevisions(instance *v1alpha2.OpenSearchServerless, pinnedUIDs string) R
 	for _, role := range instance.Spec.Roles() {
 		pool := instance.Spec.Pool(role)
 		parts := []string{shared, "pool", role, NodeConfig(instance, role), jsonOf(pool.Resources), jsonOf(pool.NodeSelector), jsonOf(pool.Tolerations)}
-		if pool.PageCache != nil && pool.PageCache.Volume != nil {
-			// Only when set, so an instance without one keeps its revision.
+		if pool.VolumeType() != v1alpha2.PageCacheEmptyDir {
+			// Only when not EmptyDir, so an instance without one, or one
+			// naming the default, keeps its revision.
 			parts = append(parts, "volume", jsonOf(pool.PageCache.Volume))
 		}
 		revisions[role] = hashOf(parts...)

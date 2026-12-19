@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -57,10 +58,11 @@ func (r *Reconciler) checkStorageClass(ctx context.Context, pool *v1alpha2.Pool)
 		if err != nil {
 			return err
 		}
+		// With several defaults, Kubernetes takes the newest.
 		for i := range list.Items {
-			if list.Items[i].Annotations[defaultClassAnnotation] == "true" {
-				class = &list.Items[i]
-				break
+			c := &list.Items[i]
+			if c.Annotations[defaultClassAnnotation] == "true" && (class == nil || class.CreationTimestamp.Before(&c.CreationTimestamp)) {
+				class = c
 			}
 		}
 		if class == nil {
@@ -75,6 +77,10 @@ func (r *Reconciler) checkStorageClass(ctx context.Context, pool *v1alpha2.Pool)
 
 // ensureClaim makes the slot's claim, or grows one made for a smaller
 // tier. A claim still being deleted is waited for: its disk is about to go.
+// A claim of another class or access mode, which a pool switched away and
+// back left behind, is deleted and made again. A Pod is not given a grown
+// claim before its controller expansion is done (the file system part is
+// done when the Pod mounts it), or its tier could outgrow its disk.
 func (r *Reconciler) ensureClaim(ctx context.Context, want *corev1.PersistentVolumeClaim) error {
 	var have corev1.PersistentVolumeClaim
 	err := r.Direct.Get(ctx, client.ObjectKeyFromObject(want), &have)
@@ -90,20 +96,72 @@ func (r *Reconciler) ensureClaim(ctx context.Context, want *corev1.PersistentVol
 	if have.DeletionTimestamp != nil {
 		return errClaimLeaving{want.Name}
 	}
+	if !sameKind(&have, want) {
+		uid := have.UID
+		if err := r.Delete(ctx, &have, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+		r.event(ownerInstance(want), corev1.EventTypeNormal, "DeletedVolume", fmt.Sprintf("deleted page cache claim %s: its class or access mode is not the pool's", have.Name))
+		return errClaimLeaving{want.Name}
+	}
 	wantSize := want.Spec.Resources.Requests[corev1.ResourceStorage]
 	haveSize := have.Spec.Resources.Requests[corev1.ResourceStorage]
 	if haveSize.Cmp(wantSize) < 0 {
-		// Sent once: the request then equals the spec, so a refused or
-		// slow expansion is not retried every pass; the claim's own
-		// conditions and events say how it went.
 		patch := client.MergeFrom(have.DeepCopy())
 		have.Spec.Resources.Requests[corev1.ResourceStorage] = wantSize
 		if err := r.Patch(ctx, &have, patch); err != nil {
-			r.event(ownerInstance(want), corev1.EventTypeWarning, "VolumeExpansionFailed", fmt.Sprintf("grow %s to %s: %v", want.Name, wantSize.String(), err))
-			return nil
+			if apierrors.IsInvalid(err) || apierrors.IsForbidden(err) {
+				return errVolume{fmt.Sprintf("cannot grow PersistentVolumeClaim %s to %s (does its StorageClass allow volume expansion?): %v", want.Name, wantSize.String(), err)}
+			}
+			return err
 		}
+		return errGrowing{want.Name}
+	}
+	capacity, known := have.Status.Capacity[corev1.ResourceStorage]
+	if have.Status.Phase == corev1.ClaimBound && known && capacity.Cmp(wantSize) < 0 && !fileSystemResizePending(&have) {
+		return errGrowing{want.Name}
 	}
 	return nil
+}
+
+// sameKind is whether a claim has the class and access modes wanted; an
+// unset class wanted is the default, whichever class that bound.
+func sameKind(have, want *corev1.PersistentVolumeClaim) bool {
+	if w := want.Spec.StorageClassName; w != nil && (have.Spec.StorageClassName == nil || *have.Spec.StorageClassName != *w) {
+		return false
+	}
+	if len(have.Spec.AccessModes) != len(want.Spec.AccessModes) {
+		return false
+	}
+	for i := range want.Spec.AccessModes {
+		if have.Spec.AccessModes[i] != want.Spec.AccessModes[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// fileSystemResizePending is whether a claim's disk has grown and only its
+// file system waits, for the next mount.
+func fileSystemResizePending(claim *corev1.PersistentVolumeClaim) bool {
+	for _, c := range claim.Status.Conditions {
+		if c.Type == corev1.PersistentVolumeClaimFileSystemResizePending && c.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
+}
+
+// errVolume is a claim the operator cannot make fit the spec.
+type errVolume struct{ message string }
+
+func (e errVolume) Error() string { return e.message }
+
+// errGrowing is a claim whose disk is still being grown.
+type errGrowing struct{ name string }
+
+func (e errGrowing) Error() string {
+	return fmt.Sprintf("PersistentVolumeClaim %s is being grown", e.name)
 }
 
 // errClaimLeaving is a slot whose claim is still being deleted.
@@ -158,12 +216,21 @@ func (r *Reconciler) podToCreate(ctx context.Context, instance *v1alpha2.OpenSea
 			pods = group.Pods
 		}
 	}
-	slot := freeSlot(pods)
+	slot := freeSlot(instance, action.Role, action.Zone, pods)
 	for _, claim := range SlotClaims(instance, action.Role, action.Zone, slot) {
 		if err := r.ensureClaim(ctx, claim); err != nil {
 			var leaving errClaimLeaving
-			if errors.As(err, &leaving) {
+			var growing errGrowing
+			var volume errVolume
+			switch {
+			case errors.As(err, &leaving):
 				return nil, ctrl.Result{RequeueAfter: progressRequeue}, nil
+			case errors.As(err, &growing):
+				r.setCondition(instance, ConditionProgressing, metav1.ConditionTrue, "WaitingForVolumeExpansion", growing.Error())
+				return nil, ctrl.Result{RequeueAfter: progressRequeue}, nil
+			case errors.As(err, &volume):
+				r.setStalled(instance, "VolumeExpansionFailed", volume.Error())
+				return nil, ctrl.Result{RequeueAfter: time.Minute}, nil
 			}
 			return nil, ctrl.Result{}, fmt.Errorf("claim %s of %s slot %d in %s: %w", claim.Name, action.Role, slot, action.Zone, err)
 		}
@@ -199,6 +266,54 @@ func (r *Reconciler) collectClaims(ctx context.Context, instance *v1alpha2.OpenS
 			return err
 		}
 		r.event(instance, corev1.EventTypeNormal, "DeletedVolume", fmt.Sprintf("deleted page cache claim %s", claim.Name))
+	}
+	return nil
+}
+
+// strandedAfter is how long a slot's Pod may wait unschedulable on its
+// claim's disk before the slot lets the disk go.
+const strandedAfter = 2 * time.Minute
+
+// stranded is whether a Pod has waited strandedAfter unschedulable because
+// its volumes are bound to a Kubernetes node it cannot run on, such as a
+// local disk of a node that was removed.
+func stranded(pod *corev1.Pod, now time.Time) bool {
+	if pod.DeletionTimestamp != nil || pod.Spec.NodeName != "" {
+		return false
+	}
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable &&
+			strings.Contains(c.Message, "volume node affinity conflict") && now.Sub(c.LastTransitionTime.Time) >= strandedAfter {
+			return true
+		}
+	}
+	return false
+}
+
+// releaseStranded lets go of the disks that keep a slot's Pod from ever
+// scheduling: the slot's claims are deleted, then its Pod, and the slot is
+// made again with new disks. The disk is a cache, so only its warmth is
+// lost; without this the slot would wait for someone to delete the claim.
+func (r *Reconciler) releaseStranded(ctx context.Context, instance *v1alpha2.OpenSearchServerless, pods []*corev1.Pod, now time.Time) error {
+	for _, pod := range pods {
+		if !stranded(pod, now) {
+			continue
+		}
+		role, zone := pod.Labels[LabelRole], pod.Labels[LabelZone]
+		slot := heldSlot(instance, role, zone, pod)
+		if slot == noSlot {
+			continue
+		}
+		for _, claim := range SlotClaims(instance, role, zone, slot) {
+			if err := r.Delete(ctx, claim); err != nil && !apierrors.IsNotFound(err) {
+				return err
+			}
+		}
+		uid := pod.UID
+		if err := r.Delete(ctx, pod, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+		r.event(instance, corev1.EventTypeWarning, "ReleasedStrandedVolume", fmt.Sprintf("Pod %s could not schedule on its volume's node; its claims are made again", pod.Name))
 	}
 	return nil
 }

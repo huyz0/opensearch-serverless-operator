@@ -221,6 +221,13 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 			return ctrl.Result{}, err
 		}
 		settingsAfter = after
+		// Claims change on passes that change no Pod by the plan.
+		if err := r.releaseStranded(ctx, instance, pods, now); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.collectClaims(ctx, instance, pods); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	logger := log.FromContext(ctx)
 	switch action.Kind {
@@ -253,9 +260,6 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		return ctrl.Result{RequeueAfter: progressRequeue}, nil
 	case ActionWait:
 		return ctrl.Result{RequeueAfter: progressRequeue}, nil
-	}
-	if err := r.collectClaims(ctx, instance, pods); err != nil {
-		return ctrl.Result{}, err
 	}
 	if settingsAfter > 0 {
 		return ctrl.Result{RequeueAfter: settingsAfter}, nil

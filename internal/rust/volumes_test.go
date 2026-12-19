@@ -27,19 +27,31 @@ func slotted(p *corev1.Pod, slot int) *corev1.Pod {
 	return p
 }
 
-func TestFreeSlotIsTheLowestNoPodHoldsTerminatingIncluded(t *testing.T) {
-	a := slotted(pod("a", v1alpha2.RoleSearch, "zone-b", "r1", 0, 1), 0)
-	b := deleting(slotted(pod("b", v1alpha2.RoleSearch, "zone-b", "r1", 0, 1), 1))
-	c := slotted(pod("c", v1alpha2.RoleSearch, "zone-b", "r1", 0, 1), 3)
-	if got := freeSlot([]*corev1.Pod{a, b, c}); got != 2 {
+func TestFreeSlotIsTheLowestNoPodHoldsByNameTerminatingIncluded(t *testing.T) {
+	i := persistentInstance()
+	named := func(slot int) *corev1.Pod {
+		return pod(SlotName(i, v1alpha2.RoleSearch, "zone-b", slot), v1alpha2.RoleSearch, "zone-b", "r1", 0, 1)
+	}
+	free := func(pods ...*corev1.Pod) int { return freeSlot(i, v1alpha2.RoleSearch, "zone-b", pods) }
+	if got := free(named(0), deleting(named(1)), named(3)); got != 2 {
 		t.Fatalf("free slot %d, want 2: a terminating Pod still holds its slot", got)
 	}
-	if got := freeSlot(nil); got != 0 {
+	if got := free(); got != 0 {
 		t.Fatalf("free slot of no Pods %d, want 0", got)
 	}
-	unlabelled := pod("d", v1alpha2.RoleSearch, "zone-b", "r1", 0, 1)
-	if got := freeSlot([]*corev1.Pod{unlabelled}); got != 0 {
-		t.Fatalf("a Pod without a slot holds none, got %d", got)
+	// The name holds the slot, whatever the label says.
+	relabelled := slotted(named(0), 7)
+	if got := free(relabelled); got != 1 {
+		t.Fatalf("free slot %d, want 1", got)
+	}
+	// Generated names, other zones' and other roles' slots, and names that
+	// only look like a slot hold nothing.
+	other := pod(SlotName(i, v1alpha2.RoleSearch, "zone-c", 0), v1alpha2.RoleSearch, "zone-c", "r1", 0, 1)
+	ingest := pod(SlotName(i, v1alpha2.RoleIngest, "zone-b", 0), v1alpha2.RoleIngest, "zone-b", "r1", 0, 1)
+	generated := pod("demo-search-x7k2q", v1alpha2.RoleSearch, "zone-b", "r1", 0, 1)
+	padded := pod(SlotName(i, v1alpha2.RoleSearch, "zone-b", 0)+"0", v1alpha2.RoleSearch, "zone-b", "r1", 0, 1)
+	if got := free(other, ingest, generated, padded); got != 0 {
+		t.Fatalf("free slot %d, want 0", got)
 	}
 }
 
@@ -227,5 +239,26 @@ func TestSurplusClaimsLeaveEphemeralAndLeavingClaimsAlone(t *testing.T) {
 	got := names(surplusClaims(i, []*corev1.PersistentVolumeClaim{ephemeral, leaving, renamed}, nil))
 	if len(got) != 1 || got[0] != "someone-else" {
 		t.Fatalf("surplus %v, want only the claim whose name is not its slot's", got)
+	}
+}
+
+func TestAScaleDownRemovesTheHighestSlotSoItsDiskCanGo(t *testing.T) {
+	g := Group{Role: v1alpha2.RoleSearch, Zone: "zone-b", MinReady: defaultMinReady}
+	two := slotted(pod("two", v1alpha2.RoleSearch, "zone-b", "r", 1, 2), 2)
+	zero := slotted(pod("zero", v1alpha2.RoleSearch, "zone-b", "r", 3, 4), 0)
+	one := slotted(pod("one", v1alpha2.RoleSearch, "zone-b", "r", 5, 6), 1)
+	if got := g.pickSurplus([]*corev1.Pod{two, zero, one}, now); got != two {
+		t.Fatalf("removed %s, want two: the newest Pod is in a low slot", got.Name)
+	}
+	// Without slots it is the newest, as before.
+	a := pod("a", v1alpha2.RoleSearch, "zone-b", "r", 1, 2)
+	b := pod("b", v1alpha2.RoleSearch, "zone-b", "r", 3, 4)
+	if got := g.pickSurplus([]*corev1.Pod{a, b}, now); got != b {
+		t.Fatalf("removed %s, want b", got.Name)
+	}
+	// A Pod not serving goes first, whatever its slot.
+	starting := slotted(pod("starting", v1alpha2.RoleSearch, "zone-b", "r", 7, -1), 0)
+	if got := g.pickSurplus([]*corev1.Pod{two, starting}, now); got != starting {
+		t.Fatalf("removed %s, want starting", got.Name)
 	}
 }
