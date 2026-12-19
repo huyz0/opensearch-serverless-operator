@@ -1,0 +1,194 @@
+name: Release
+
+# Publishes a release when a maintainer pushes a v* tag, and only then.
+# One job builds the operator image and a release oss-node image from the
+# serverless commit in runtime/NODE_REF, boots them on kind with RustFS and
+# runs tools/smoke.sh against them; only images that passed are copied, by
+# digest, to ghcr.io and attested (build provenance and an SPDX SBOM). A
+# second job attaches install.yaml and instance.example.yaml, rendered by
+# tools/release-manifests.sh with those digests, to the GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  KIND_VERSION: v0.27.0
+  KIND_SHA256: a6875aaea358acf0ac07786b1a6755d08fd640f4c79b7a2e46681cc13f49a04b
+  REGISTRY_IMAGE: docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+  RUSTFS_IMAGE: docker.io/rustfs/rustfs:1.0.0@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff
+  RUST_BASE: docker.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+  CRANE_VERSION: v0.22.1
+  # Every feature an instance can use: the edge listeners, kubernetes
+  # membership and native plugins.
+  NODE_FEATURES: reader,writer,coordinator,edge,kubernetes,plugins-native
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Throwaway keys for the RustFS container this run starts and discards.
+  S3_ACCESS_KEY: smokeaccess
+  S3_SECRET_KEY: smokesecret12345
+  S3_BUCKET: smoke
+  OPERATOR_REPO: ghcr.io/${{ github.repository_owner }}/oss-operator
+  NODE_REPO: ghcr.io/${{ github.repository_owner }}/oss-node
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      operator: ${{ steps.publish.outputs.operator }}
+      node: ${{ steps.publish.outputs.node }}
+      node_ref: ${{ steps.ref.outputs.node_ref }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the node commit
+        id: ref
+        run: |
+          ref=$(tr -d '[:space:]' < runtime/NODE_REF)
+          [[ $ref =~ ^[0-9a-f]{40}$ ]] || { echo "runtime/NODE_REF must be a full commit"; exit 1; }
+          echo "node_ref=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: huyz0/opensearch-serverless
+          ref: ${{ steps.ref.outputs.node_ref }}
+          path: serverless
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build oss-node
+        working-directory: serverless
+        # No build cache: a release is built from source alone.
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked -p oss-node --no-default-features --features "$NODE_FEATURES"
+
+      - name: Start a local registry, kind and RustFS
+        uses: ./.github/actions/kind-rustfs
+
+      - name: Build the images into the local registry
+        run: |
+          docker build -t localhost:5001/oss-operator:release .
+          docker push localhost:5001/oss-operator:release
+          mkdir -p runtime/staged-rust
+          cp serverless/target/release/oss-node runtime/staged-rust/oss-node
+          docker build -f runtime/Dockerfile.rust --build-arg RUST_BASE="$RUST_BASE" \
+            -t localhost:5001/oss-node:release .
+          docker push localhost:5001/oss-node:release
+          operator=$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5001/oss-operator:release)
+          node=$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5001/oss-node:release)
+          [ -n "$operator" ] && [ -n "$node" ] || { echo "a pushed image has no digest"; exit 1; }
+          echo "OPERATOR_IMAGE=$operator" >> "$GITHUB_ENV"
+          echo "NODE_IMAGE=$node" >> "$GITHUB_ENV"
+
+      - name: Boot an instance on the built images, write and search
+        run: tools/smoke.sh
+
+      - name: Copy the tested images to ghcr.io by digest
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          go install "github.com/google/go-containerregistry/cmd/crane@$CRANE_VERSION"
+          crane="$(go env GOPATH)/bin/crane"
+          echo "$GH_TOKEN" | "$crane" auth login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          tag=${GITHUB_REF_NAME}
+          for image in operator node; do
+            if [ "$image" = operator ]; then from=$OPERATOR_IMAGE repo=$OPERATOR_REPO; else from=$NODE_IMAGE repo=$NODE_REPO; fi
+            digest=${from#*@}
+            "$crane" copy --insecure "$from" "$repo:$tag"
+            got=$("$crane" digest "$repo:$tag")
+            [ "$got" = "$digest" ] || { echo "$repo:$tag is $got, built $digest"; exit 1; }
+            echo "$image=$repo@$digest" >> "$GITHUB_OUTPUT"
+            echo "${image^^}_DIGEST=$digest" >> "$GITHUB_ENV"
+          done
+
+      - name: Make the SBOM directory
+        run: mkdir -p "$RUNNER_TEMP/sbom"
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.OPERATOR_REPO }}@${{ env.OPERATOR_DIGEST }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom/operator.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ github.token }}
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.NODE_REPO }}@${{ env.NODE_DIGEST }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom/node.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ github.token }}
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPERATOR_REPO }}
+          subject-digest: ${{ env.OPERATOR_DIGEST }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.NODE_REPO }}
+          subject-digest: ${{ env.NODE_DIGEST }}
+          push-to-registry: true
+      - uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ env.OPERATOR_REPO }}
+          subject-digest: ${{ env.OPERATOR_DIGEST }}
+          sbom-path: ${{ runner.temp }}/sbom/operator.spdx.json
+          push-to-registry: true
+      - uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ env.NODE_REPO }}
+          subject-digest: ${{ env.NODE_DIGEST }}
+          sbom-path: ${{ runner.temp }}/sbom/node.spdx.json
+          push-to-registry: true
+
+  release:
+    needs: images
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render the install files and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATOR: ${{ needs.images.outputs.operator }}
+          NODE: ${{ needs.images.outputs.node }}
+          NODE_REF: ${{ needs.images.outputs.node_ref }}
+        run: |
+          out=$RUNNER_TEMP/release
+          tools/release-manifests.sh "$OPERATOR" "$NODE" "$out"
+          cat > "$out/notes.md" <<NOTES
+          Install the CRD and the operator:
+
+              kubectl apply -f https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.yaml
+
+          Then create the store credentials and an instance; \`instance.example.yaml\` has the node image set.
+
+          | Image | Digest |
+          |---|---|
+          | operator | \`$OPERATOR\` |
+          | oss-node (\`spec.image\`) | \`$NODE\` |
+
+          oss-node is built with \`$NODE_FEATURES\` from huyz0/opensearch-serverless at $NODE_REF.
+          Both images carry build provenance and an SPDX SBOM: \`gh attestation verify oci://<image> --owner $GITHUB_REPOSITORY_OWNER\`.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes-file "$out/notes.md" "$out/install.yaml" "$out/instance.example.yaml"

@@ -54,8 +54,22 @@ jobs:
         run: |
           kubectl kustomize config/rust > "$RUNNER_TEMP/operator.yaml"
           grep -q 'image: oss-operator:dev$' "$RUNNER_TEMP/operator.yaml"
-      - name: Check the smoke script
-        run: shellcheck tools/smoke.sh
+      - name: Check the smoke and release scripts
+        run: shellcheck tools/smoke.sh tools/release-manifests.sh
+      - name: Render a release's install files
+        run: |
+          tools/release-manifests.sh "ghcr.io/example/oss-operator@sha256:$(printf '%064d' 0)" \
+            "ghcr.io/example/oss-node@sha256:$(printf '%064d' 1)" "$RUNNER_TEMP/release"
+          grep -q "image: ghcr.io/example/oss-operator@sha256:" "$RUNNER_TEMP/release/install.yaml"
+          grep -q "image: ghcr.io/example/oss-node@sha256:" "$RUNNER_TEMP/release/instance.example.yaml"
+      - name: Check the pinned node commit
+        # The release builds oss-node from runtime/NODE_REF; the node settings
+        # table the operator checks keys against must come from that commit.
+        run: |
+          ref=$(tr -d '[:space:]' < runtime/NODE_REF)
+          [[ $ref =~ ^[0-9a-f]{40}$ ]] || { echo "runtime/NODE_REF must be a full commit"; exit 1; }
+          grep -q "names.tsv at ${ref:0:8}," internal/rust/node_settings.txt ||
+            { echo "internal/rust/node_settings.txt is not from runtime/NODE_REF ${ref:0:8}"; exit 1; }
 
   envtest:
     runs-on: ubuntu-24.04
