@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -52,6 +53,10 @@ type Reconciler struct {
 	Workers int
 	// Recorder records the instance's events; SetupWithManager defaults it.
 	Recorder record.EventRecorder
+	// OperatorPodLabels select the operator's Pods in an instance's
+	// NetworkPolicy, so its settings PUT gets through; empty means
+	// DefaultOperatorPodLabels.
+	OperatorPodLabels map[string]string
 }
 
 // SetupWithManager registers the reconciler and the objects it owns.
@@ -79,6 +84,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
+		Owns(&networkingv1.NetworkPolicy{}).
 		Complete(r)
 }
 
@@ -118,6 +124,16 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		r.setStalled(instance, "InvalidSpec", err.Error())
 		return ctrl.Result{}, nil
 	}
+	conflict, err := r.storeConflict(ctx, instance)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if conflict != nil {
+		// The older instance may go away; look again later.
+		r.setStalled(instance, "InvalidSpec", conflict.Error())
+		return ctrl.Result{RequeueAfter: steadyRequeue}, nil
+	}
+	instance.Status.Store = &v1alpha2.StoreStatus{Prefix: StorePrefix(instance)}
 	credentials, admin, readNow, err := r.pinnedSecrets(ctx, instance)
 	if err != nil {
 		r.setStalled(instance, "CredentialsUnavailable", err.Error())
@@ -143,6 +159,9 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		}
 	}
 	if err := r.pruneServicesAndPDBs(ctx, instance); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.applyNetworkPolicy(ctx, instance); err != nil {
 		return ctrl.Result{}, err
 	}
 	// Before any Pod and before the membership settings are persisted: a

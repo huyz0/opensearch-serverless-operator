@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -81,8 +82,13 @@ func fullInstance(name string) *v1alpha2.OpenSearchServerless {
 	i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{
 		"serverless.search.drain.settle": {Raw: []byte(`"5s"`)}, "a.number": {Raw: []byte(`3`)}, "a.list": {Raw: []byte(`["x","y"]`)},
 	}
+	i.Spec.Store.S3.Prefix = "8c4e0f2a-old-uid/"
+	i.Spec.NetworkPolicy = &v1alpha2.NetworkPolicy{
+		Clients: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"team": "app"}}}},
+		Metrics: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.0/8"}}},
+	}
 	i.Spec.Edge = &v1alpha2.Edge{
-		TLS: &v1alpha2.EdgeTLS{Port: 9443, SecretRef: v1alpha2.LocalReference{Name: "tls"}, ClientCASecretRef: &v1alpha2.LocalReference{Name: "ca"}},
+		TLS: &v1alpha2.EdgeTLS{Port: 9443, SecretRef: v1alpha2.LocalReference{Name: "tls"}, ClientCASecretRef: &v1alpha2.LocalReference{Name: "ca"}, PlainHTTP: v1alpha2.PlainHTTPPodOnly},
 		H2C: &v1alpha2.Listener{Port: 9201}, GRPC: &v1alpha2.Listener{Port: 9400}, H3: &v1alpha2.Listener{Port: 9443},
 	}
 	i.Spec.Files = []v1alpha2.FileMount{
@@ -134,6 +140,25 @@ func TestAPIServerKeepsBucketRegionAndMembership(t *testing.T) {
 	}
 }
 
+func TestAPIServerLetsThePrefixBeSetOnceAndNeverChanged(t *testing.T) {
+	c := startAPIServer(t)
+	instance := validInstance("prefix")
+	if err := c.Create(context.Background(), instance); err != nil {
+		t.Fatal(err)
+	}
+	instance.Spec.Store.S3.Prefix = "uid-in-use/"
+	if err := c.Update(context.Background(), instance); err != nil {
+		t.Fatalf("setting the prefix once refused: %v", err)
+	}
+	for _, change := range []string{"other/", ""} {
+		instance.Spec.Store.S3.Prefix = change
+		err := c.Update(context.Background(), instance)
+		if err == nil || !strings.Contains(err.Error(), "prefix cannot change once set") {
+			t.Fatalf("prefix changed to %q: %v", change, err)
+		}
+	}
+}
+
 func TestAPIServerAcceptsAValidInstanceAndDefaultsMembership(t *testing.T) {
 	c := startAPIServer(t)
 	instance := validInstance("valid")
@@ -156,7 +181,11 @@ func TestAPIServerRefusesInvalidInstances(t *testing.T) {
 		mutate func(*v1alpha2.OpenSearchServerless)
 		want   string
 	}{
-		"image without digest": {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Image = "registry.example/oss-node:latest" }, "spec.image"},
+		"image without digest":            {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Image = "registry.example/oss-node:latest" }, "spec.image"},
+		"prefix without a trailing slash": {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Store.S3.Prefix = "old" }, "spec.store.s3.prefix"},
+		"prefix with a dot-dot segment":   {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Store.S3.Prefix = "a/../b/" }, "spec.store.s3.prefix"},
+		"prefix with a leading slash":     {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Store.S3.Prefix = "/a/" }, "spec.store.s3.prefix"},
+		"unknown plainHTTP":               {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Edge.TLS.PlainHTTP = "Off" }, "spec.edge.tls.plainHTTP"},
 		"operator-owned node setting": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.NodeSettings = v1alpha2.NodeSettings{"serverless.node.roles": "search"}
 		}, "cannot be overridden"},

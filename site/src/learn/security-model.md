@@ -1,6 +1,6 @@
 # Security model
 
-This page says what is protected by default, what is not, and what you should add around an instance. The short answer: turning on `security` authenticates every request, but traffic is encrypted only on the listeners you add with `edge`, node-to-node traffic is signed rather than encrypted, and the operator creates no NetworkPolicy. Plan the network around that.
+This page says what is protected by default, what is not, and what you should add around an instance. The short answer: turning on `security` authenticates every request, but traffic is encrypted only on the listeners you add with `edge`, node-to-node traffic is signed rather than encrypted, and the operator keeps a NetworkPolicy only when `spec.networkPolicy` asks for one. Set `networkPolicy`, and with `edge.tls` set `plainHTTP: PodOnly`.
 
 ## Ports and what guards them
 
@@ -11,37 +11,38 @@ This page says what is protected by default, what is not, and what you should ad
 | `edge.h2c`, `edge.grpc`, `edge.h3` ports | clear-text HTTP/2, gRPC (TLS when `tls` is set), HTTP/3 | both client Services | h2c: no; gRPC and h3: with `tls` | as 9200 |
 | 9300 | node-to-node transport | the headless `<name>-transport` Service | **no** | every request carries an HMAC under a cluster secret kept in the bucket, inside a time window, with replay protection |
 
-Port 9200 stays open when `edge.tls` is set: the operator uses it for the readiness probe and the cluster settings PUT, and the Services expose it. With `security` on, a client that uses 9200 sends its password in clear text. Keep 9200 inside the cluster and give external clients only the TLS port.
+The node always serves 9200: the probes, the drain and the operator's cluster settings PUT use it. With `security` on, a client that uses 9200 sends its password in clear text. Two settings keep clients off it:
+
+- `edge.tls.plainHTTP: PodOnly` takes 9200 off both role Services, so clients that go through them can only use TLS. The operator then sends its settings PUT to a Ready ingest Pod's IP instead of the Service. Pods are not rolled. It is not the default because it breaks clients that use 9200 today.
+- `networkPolicy` (below) then keeps other Pods from reaching 9200 on a Pod IP.
 
 ## Recommended NetworkPolicy
 
-Nothing restricts which Pods can reach the node ports unless you add a policy. A starting point, for an instance named `demo` in `oss-system`, that lets nodes talk to each other, lets the operator reach 9200, and lets only Pods labelled `oss-client: "true"` in namespaces labelled `oss-client: "true"` use the client ports:
+Nothing restricts which Pods can reach the node ports unless you ask. With `spec.networkPolicy` set, the operator keeps one NetworkPolicy, `<name>-nodes`, over the instance's Pods, puts it back if it is edited, and removes it when the field goes. It never rolls Pods.
 
 ```yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata: {name: demo-nodes, namespace: oss-system}
 spec:
-  podSelector:
-    matchLabels: {serverless.opensearch.org/instance: demo}
-  policyTypes: [Ingress]
-  ingress:
-    - from:   # peers: transport and forwarded HTTP
-        - podSelector:
-            matchLabels: {serverless.opensearch.org/instance: demo}
-    - from:   # the operator: settings PUT on 9200
-        - podSelector:
-            matchLabels: {app.kubernetes.io/name: oss-operator}
-      ports: [{port: 9200}]
-    - from:   # clients
-        - namespaceSelector:
-            matchLabels: {oss-client: "true"}
-          podSelector:
-            matchLabels: {oss-client: "true"}
-      ports: [{port: 9443}]
+  edge:
+    tls: {port: 9443, secretRef: {name: edge-tls}, plainHTTP: PodOnly}
+  networkPolicy:
+    clients:      # may use the client ports; leave out to admit any source
+      - namespaceSelector: {matchLabels: {oss-client: "true"}}
+    metrics:      # may scrape 9200
+      - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
 ```
 
-Add your ingress controller and your metrics scraper as further `from` entries. Probes run inside the Pod (exec) or from the kubelet, so they need no rule on most network plugins. The example restricts ingress only. If you also restrict egress, allow DNS (port 53, UDP and TCP), the peers on 9200 and 9300, the bucket endpoint, and the Kubernetes API server (only with `membership: kubernetes`). Clients on the h2c, gRPC or h3 ports, and a metrics scraper on 9200, need rules of their own; h3 is UDP. Test a policy on a non-production instance first: a node that cannot reach its peers on 9300 still serves, but forwards fail.
+The policy admits, for ingress only:
+
+| From | Ports |
+|---|---|
+| the instance's own Pods | every port, so transport on 9300 is open only to them |
+| the operator's Pods (`--operator-pod-labels`, default `app.kubernetes.io/name=oss-operator`) | 9200, for the settings PUT |
+| `clients`, or any source when it is empty | 9200 unless `plainHTTP` is `PodOnly`, and the edge ports (h3 over UDP) |
+| `metrics` | 9200 |
+
+`networkPolicy: {}` is the least you should set: it changes nothing for clients and locks transport to the instance. It is not on by default, because anything else that dials 9300, such as nodes run outside the operator on the same bucket, would be cut off on an operator upgrade.
+
+Probes run inside the Pod (exec) or come from the kubelet, which most network plugins admit. A metrics peer can call the whole API on 9200, because metrics and the API share the port; with `security` on it still needs credentials. If you also restrict egress with a policy of your own, allow DNS (port 53, UDP and TCP), the peers on 9200 and 9300, the bucket endpoint, and the Kubernetes API server (only with `membership: kubernetes`). A network plugin that does not enforce NetworkPolicy leaves every port open, and the operator cannot tell.
 
 ## Credentials and Secrets
 
@@ -55,7 +56,7 @@ The node sends no server-side encryption headers. Turn on the bucket's default e
 
 ## The operator's own access
 
-The operator watches one namespace and holds a namespaced Role. It never lists Secrets, reads only the Secrets an instance names (the credentials Secret too, to check it, but it never uses the key), and caches Pods, ConfigMaps, Services and disruption budgets only when they carry an instance's label. It never calls the bucket. [Operator flags and permissions](../reference/operator.md) lists every verb.
+The operator watches one namespace and holds a namespaced Role. It never lists Secrets, reads only the Secrets an instance names (the credentials Secret too, to check it, but it never uses the key), and caches Pods, ConfigMaps, Services, disruption budgets and NetworkPolicies only when they carry an instance's label. It never calls the bucket. [Operator flags and permissions](../reference/operator.md) lists every verb.
 
 Node Pods run as UID 10001, non-root, with a read-only root filesystem, no capabilities and the runtime default seccomp profile. No service account token is mounted unless `membership: kubernetes` needs one.
 

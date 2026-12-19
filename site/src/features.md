@@ -15,6 +15,8 @@ Each row is one thing the operator manages, the field that turns it on, and the 
 | **Page cache tier** | A disk tier per Pod sized by `pageCache.size`, on the Pod's bounded data volume. [Resources and placement](guides/placement.md) | `pageCache` | yes |
 | **Status that says why** | Conditions name the step a rollout waits on and quote a crashing node's own refusal. [Status and conditions](guides/status.md) | none | no |
 | **Failure recovery** | Silent nodes restarted, lost nodes' Pods replaced after a minute, dead zones skipped while the rest roll. [Failure handling](guides/failures.md) | none | no |
+| **Data adoption** | A new instance runs on a deleted one's data by naming its prefix; a second instance on the same data in the namespace is refused. [Protect the data](guides/data-safety.md#bring-a-deleted-instance-back) | `store.s3.prefix` | set once |
+| **Network policy** | One NetworkPolicy per instance locking transport to its Pods and, optionally, client ports to named clients; plain HTTP can be taken off the Services. [Security model](learn/security-model.md#recommended-networkpolicy) | `networkPolicy`, `edge.tls.plainHTTP` | no |
 | **Prometheus scraping** | Every node Pod is annotated for scraping `/_prometheus/metrics` on port 9200. | none | no |
 
 ## Store

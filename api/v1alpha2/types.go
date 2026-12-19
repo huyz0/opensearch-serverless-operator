@@ -6,6 +6,7 @@ package v1alpha2
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -65,10 +66,13 @@ type SecretKeyReference struct {
 // S3Store is the instance's durable store: an existing bucket the platform
 // owns. Bucket and region cannot change once set: a changed one would point
 // the running instance at another store.
+// Prefix can be set once, at creation or later, and never changed or
+// removed: a changed one would point the running instance at other data.
 // +kubebuilder:validation:XValidation:rule="self.bucket == oldSelf.bucket && self.region == oldSelf.region",message="bucket and region cannot change"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.prefix) || (has(self.prefix) && self.prefix == oldSelf.prefix)",message="prefix cannot change once set"
 type S3Store struct {
 	// Bucket is the existing bucket the instance stores everything in, under
-	// a prefix of its own UID.
+	// its prefix.
 	// +required
 	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`
 	Bucket string `json:"bucket"`
@@ -89,6 +93,31 @@ type S3Store struct {
 	// old data, so rotate by a new name.
 	// +required
 	CredentialsSecretRef LocalReference `json:"credentialsSecretRef"`
+	// Prefix is the key prefix the instance's data lives under, ending in
+	// a slash. Unset, it is the instance's own UID and a slash. Set it to
+	// <old-uid>/ to bring a new instance up on the data of a deleted one,
+	// after making sure nothing else still runs on that prefix. On an
+	// instance that already runs, it may only be set to the prefix in use,
+	// status.store.prefix; anything else is refused as InvalidSpec.
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*/$`
+	Prefix string `json:"prefix,omitempty"`
+}
+
+// NetworkPolicy lists who may reach an instance's Pods besides themselves.
+type NetworkPolicy struct {
+	// Clients may reach the client ports. Empty means any source, including
+	// load balancers and host-network Pods.
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	Clients []networkingv1.NetworkPolicyPeer `json:"clients,omitempty"`
+	// Metrics may reach 9200 to scrape /_prometheus/metrics. 9200 serves the
+	// whole API, so these peers can call it too; with security on they
+	// still need credentials.
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	Metrics []networkingv1.NetworkPolicyPeer `json:"metrics,omitempty"`
 }
 
 // Store selects the durable store. Only S3 is supported.
@@ -123,7 +152,23 @@ type EdgeTLS struct {
 	// listener require client certificates signed by it.
 	// +optional
 	ClientCASecretRef *LocalReference `json:"clientCASecretRef,omitempty"`
+	// PlainHTTP says whether the role Services also expose plain HTTP on
+	// 9200. Exposed, the default, keeps it there for clients. PodOnly takes
+	// it off the Services, so clients reach the instance only over TLS
+	// through them; the node still serves 9200 on its Pod IP for probes,
+	// scraping and the operator's settings PUT, which then goes to a Ready
+	// ingest Pod. Pair PodOnly with networkPolicy to keep other Pods off
+	// 9200 too.
+	// +optional
+	// +kubebuilder:validation:Enum=Exposed;PodOnly
+	PlainHTTP string `json:"plainHTTP,omitempty"`
 }
+
+// PlainHTTP values.
+const (
+	PlainHTTPExposed = "Exposed"
+	PlainHTTPPodOnly = "PodOnly"
+)
 
 // Edge configures the node's listeners beyond plain HTTP on 9200 and
 // transport on 9300. HTTP/3 serves QUIC over UDP with the TLS listener's
@@ -350,6 +395,15 @@ type OpenSearchServerlessSpec struct {
 	// +kubebuilder:validation:Type=object
 	// +kubebuilder:pruning:PreserveUnknownFields
 	PluginPolicy *apiextensionsv1.JSON `json:"pluginPolicy,omitempty"`
+	// NetworkPolicy, when set, has the operator keep one NetworkPolicy over
+	// the instance's Pods. Transport on 9300, which is signed but not
+	// encrypted, is then open only to the instance's own Pods. Client ports
+	// (9200 unless edge.tls.plainHTTP is PodOnly, and the edge ports) are
+	// open to clients, or to any source when clients is empty; 9200 is also
+	// open to the operator's Pods and to metrics. An empty networkPolicy: {}
+	// only locks transport. Absent, no policy is kept.
+	// +optional
+	NetworkPolicy *NetworkPolicy `json:"networkPolicy,omitempty"`
 	// Ingest is the pool of ingest nodes, which own the write logs.
 	// +optional
 	Ingest *Pool `json:"ingest,omitempty"`
@@ -404,6 +458,13 @@ type ZoneStatus struct {
 	Ready int32 `json:"ready"`
 	// Updated counts live Pods at their pool's revision.
 	Updated int32 `json:"updated"`
+}
+
+// StoreStatus records where an instance's data lives.
+type StoreStatus struct {
+	// Prefix is the key prefix in use in the bucket.
+	// +optional
+	Prefix string `json:"prefix,omitempty"`
 }
 
 // PoolStatus counts one pool's Pods.
@@ -484,6 +545,11 @@ type OpenSearchServerlessStatus struct {
 	// +optional
 	// +kubebuilder:validation:Enum=s3-lease;kubernetes
 	Membership string `json:"membership,omitempty"`
+	// Store is where the instance's data lives, recorded on the first pass
+	// and kept: read it before deleting an instance whose data a new one
+	// may need to adopt.
+	// +optional
+	Store *StoreStatus `json:"store,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -500,6 +566,7 @@ type OpenSearchServerlessStatus struct {
 // +kubebuilder:printcolumn:name="Ingest",type=string,JSONPath=".status.ingest.summary"
 // +kubebuilder:printcolumn:name="Search",type=string,JSONPath=".status.search.summary"
 // +kubebuilder:printcolumn:name="Revision",type=string,JSONPath=".status.revision",priority=1
+// +kubebuilder:printcolumn:name="Prefix",type=string,JSONPath=".status.store.prefix",priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 type OpenSearchServerless struct {
 	metav1.TypeMeta   `json:",inline"`

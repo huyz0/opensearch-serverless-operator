@@ -2,6 +2,7 @@ package rust
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
@@ -23,6 +24,7 @@ func CacheOptions(namespace string) cache.Options {
 			&corev1.ConfigMap{}:             ours,
 			&corev1.Service{}:               ours,
 			&policyv1.PodDisruptionBudget{}: ours,
+			&networkingv1.NetworkPolicy{}:   ours,
 		},
 	}
 }

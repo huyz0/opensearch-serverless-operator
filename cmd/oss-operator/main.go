@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -23,6 +24,7 @@ type options struct {
 	metricsAddress, probeAddress, watchNamespace string
 	leaderElection                               bool
 	workers                                      int
+	operatorPodLabels                            map[string]string
 }
 
 func parse(args []string) (options, error) {
@@ -33,9 +35,16 @@ func parse(args []string) (options, error) {
 	flags.StringVar(&o.watchNamespace, "watch-namespace", os.Getenv("WATCH_NAMESPACE"), "Namespace of the managed instances and the leader election lease")
 	flags.BoolVar(&o.leaderElection, "leader-elect", true, "Use leader election")
 	flags.IntVar(&o.workers, "workers", 4, "Instances reconciled at once")
+	podLabels := flags.String("operator-pod-labels", "app.kubernetes.io/name=oss-operator",
+		"Labels of the operator's own Pods, as k=v[,k=v]: an instance's NetworkPolicy admits them to 9200 for the settings PUT")
 	if err := flags.Parse(args); err != nil {
 		return o, err
 	}
+	selector, err := labels.ConvertSelectorToLabelsMap(*podLabels)
+	if err != nil || len(selector) == 0 {
+		return o, fmt.Errorf("--operator-pod-labels must be k=v[,k=v]: %q", *podLabels)
+	}
+	o.operatorPodLabels = selector
 	if o.workers < 1 {
 		return o, fmt.Errorf("--workers must be at least 1")
 	}
@@ -78,7 +87,7 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
-	if err := (&rust.Reconciler{Client: mgr.GetClient(), Workers: o.workers}).SetupWithManager(mgr); err != nil {
+	if err := (&rust.Reconciler{Client: mgr.GetClient(), Workers: o.workers, OperatorPodLabels: o.operatorPodLabels}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

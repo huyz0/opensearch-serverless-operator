@@ -1,6 +1,6 @@
 # Store and credentials
 
-An instance stores everything in one existing S3-compatible bucket. The operator never creates, empties or deletes the bucket; it only points the nodes at it. Every node of the instance uses the prefix `<instance-uid>/`, so several instances can share a bucket without sharing state.
+An instance stores everything in one existing S3-compatible bucket. The operator never creates, empties or deletes the bucket; it only points the nodes at it. Every node of the instance uses one prefix, `<instance-uid>/` unless `prefix` says otherwise, so several instances can share a bucket without sharing state.
 
 ```yaml
 spec:
@@ -18,6 +18,7 @@ spec:
 | `region` | Used to sign requests. Cannot change once set. |
 | `endpoint` | The endpoint URL with no path. The node requires it, even for AWS. |
 | `credentialsSecretRef` | An immutable Secret with `access-key-id` and `secret-access-key`. |
+| `prefix` | Optional. The key prefix of the instance's data, ending in `/`. Unset, the instance's UID and `/`. Set once, never changed; used to [bring a deleted instance back](data-safety.md#bring-a-deleted-instance-back). |
 
 The node's S3 client always addresses the bucket by path, so there is no switch for virtual-hosted addressing.
 
@@ -37,6 +38,6 @@ To rotate keys, create a new Secret under a new name and point `credentialsSecre
 
 ## When an instance is deleted
 
-Deleting the instance removes its Pods, Services, disruption budgets, ConfigMaps and membership access objects. The `<instance-uid>/` prefix stays in the bucket; removing it is the platform's job. A new instance cannot use it: the prefix comes from the UID, and a recreated instance gets a new one. [Protect the data](data-safety.md) covers guarding instances against deletion and protecting the bucket.
+Deleting the instance removes its Pods, Services, disruption budgets, ConfigMaps and membership access objects. The prefix stays in the bucket; removing it is the platform's job. A new instance created with `prefix` set to it runs on that data again; see [Protect the data](data-safety.md#bring-a-deleted-instance-back).
 
 Back to [Configure an instance](../configure.md).

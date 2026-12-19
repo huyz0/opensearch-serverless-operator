@@ -10,7 +10,7 @@ Start from what you see. Each section names a symptom, how to find the cause, an
 | `WaitingForFloor` | removing a Pod would take the zone below `minServing`, usually because another Pod of the zone is not Ready | fix the unready Pod; or the zone runs at `replicas == minServing` and a surge Pod cannot be scheduled. Add room on the zone's nodes |
 | `WaitingForDrain` | a removed Pod is still draining | normal for up to the termination grace (120 s). A Pod stuck `Terminating` on a lost Kubernetes node stops holding the roll a minute past its deadline |
 | `WaitingForPods` | every Pod exists; some are not Ready yet | read the Pods' events and the status message |
-| `InvalidSpec` | the spec has something the API server could not check | the message names it; fix the spec |
+| `InvalidSpec` | the spec has something the API server could not check | the message names it; fix the spec. `overlaps ... which instance X already uses` means another instance of the namespace runs on the same bucket and prefix: delete that one first, or drop `prefix` |
 | `CredentialsUnavailable` | a pinned Secret is missing, not immutable, missing a key, or the admin password does not match its hash | recreate the Secret under a new name and point the spec at it |
 
 ## Pods crash-loop

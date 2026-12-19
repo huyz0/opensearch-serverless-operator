@@ -51,7 +51,7 @@ kubectl -n oss-system get events --field-selector involvedObject.name=demo
 
 ## Spec and credential errors
 
-- `InvalidSpec`: something the API server could not check, such as an unknown `serverless.node.*` key or a bad plugin policy. `Progressing` turns false with the same reason, since nothing moves until the spec is fixed; the pool counts are those of the last pass that could plan. The message says which. See [Node and cluster settings](settings.md).
+- `InvalidSpec`: something the API server could not check, such as an unknown `serverless.node.*` key, a bad plugin policy, or a `store.s3.prefix` another instance of the namespace already uses (checked again every 5 minutes, so the instance starts once the other is gone). `Progressing` turns false with the same reason, since nothing moves until the spec is fixed; the pool counts are those of the last pass that could plan. The message says which. See [Node and cluster settings](settings.md).
 - `CredentialsUnavailable`: a pinned Secret is missing, is not immutable, lacks a key, or the admin password does not match its hash. The operator checks again every minute. See [Security](security.md).
 
 Back to [Operations](../operations.md).

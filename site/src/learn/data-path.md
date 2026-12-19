@@ -45,11 +45,11 @@ The operator's part in each of these is on [Failure handling](../guides/failures
 
 ## What the bucket holds
 
-Everything of an instance is under `<instance-uid>/` in the bucket: node leases, each node's write log, each shard's commit register and segment blobs, index metadata, persisted cluster settings, and the security plugin's configuration. The operator writes none of it; only the nodes do.
+Everything of an instance is under one prefix in the bucket, `<instance-uid>/` unless `store.s3.prefix` names another: node leases, each node's write log, each shard's commit register and segment blobs, index metadata, persisted cluster settings, and the security plugin's configuration. The operator writes none of it; only the nodes do.
 
 Two consequences:
 
-- The prefix is the instance's Kubernetes UID. An instance that is deleted and created again, even under the same name, gets a new UID and starts with an empty prefix. See [Protect the data](../guides/data-safety.md).
+- By default the prefix is the instance's Kubernetes UID, so an instance deleted and created again starts empty unless it is created with `store.s3.prefix` set to the old prefix. See [Protect the data](../guides/data-safety.md#bring-a-deleted-instance-back).
 - The bill is requests. The node is built so that requests grow with nodes and bytes written, never with the number of indices or documents, and an idle index makes none. The node's metrics count every request it makes; see [Monitoring](../guides/monitoring.md).
 
 Back to [Architecture](../architecture.md).

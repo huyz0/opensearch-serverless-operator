@@ -19,6 +19,7 @@ At least one of `ingest` and `search` is required; a working instance needs both
 | `security` | `{adminSecretRef: {name}}` | Turns on the security plugin. The Secret holds `username`, `password` and `password-hash` (bcrypt). |
 | `plugins` | list of [Plugin](#plugin), up to 32 | Images that carry native plugin libraries. |
 | `pluginPolicy` | object | The node's `{"plugins": [...]}` policy. Changing it rolls Pods. |
+| `networkPolicy` | [NetworkPolicy](#networkpolicy) | When set, the operator keeps a NetworkPolicy over the instance's Pods. Absent, none. Never rolls Pods. |
 | `ingest` | [Pool](#pool) | The ingest nodes, which own the write logs. |
 | `search` | [Pool](#pool) | The search nodes. |
 
@@ -30,6 +31,7 @@ At least one of `ingest` and `search` is required; a working instance needs both
 | `region` | string, required | Signs requests, `^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$`. Cannot change. |
 | `endpoint` | string, required | `http(s)://host[:port]` with no path. |
 | `credentialsSecretRef` | `{name}`, required | Immutable Secret with `access-key-id` and `secret-access-key`. Its UID is pinned. |
+| `prefix` | string, up to 256 | The key prefix of the instance's data, ending in `/`, segments of letters, digits, `.`, `_` and `-` starting with a letter or digit. Unset: the instance's UID and `/`. Can be set once and never changed or removed; on a running instance only to `status.store.prefix`. See [Protect the data](../guides/data-safety.md#bring-a-deleted-instance-back). |
 
 ### SecretKeyReference
 
@@ -42,12 +44,21 @@ At least one of `ingest` and `search` is required; a working instance needs both
 
 | Field | Type | Notes |
 |---|---|---|
-| `tls` | `{port, secretRef, clientCASecretRef}` | HTTPS (HTTP/1.1 and HTTP/2) from a `kubernetes.io/tls` Secret; `clientCASecretRef` (a Secret with `ca.crt`) requires client certificates. |
+| `tls` | `{port, secretRef, clientCASecretRef, plainHTTP}` | HTTPS (HTTP/1.1 and HTTP/2) from a `kubernetes.io/tls` Secret; `clientCASecretRef` (a Secret with `ca.crt`) requires client certificates. `plainHTTP`: `Exposed` (unset) keeps 9200 on the role Services; `PodOnly` takes it off them, without rolling Pods. |
 | `h2c` | `{port}` | Clear-text HTTP/2. |
 | `grpc` | `{port}` | The gRPC API; TLS when `tls` is set. |
 | `h3` | `{port}` | HTTP/3 over UDP; needs `tls`. |
 
 Ports are 1024 to 65535; TCP ports must differ from each other and from 9200 and 9300.
+
+### NetworkPolicy
+
+| Field | Type | Notes |
+|---|---|---|
+| `clients` | list of NetworkPolicyPeer, up to 32 | May reach the client ports: 9200 unless `plainHTTP` is `PodOnly`, and the edge ports. Empty: any source. |
+| `metrics` | list of NetworkPolicyPeer, up to 32 | May reach 9200, for `/_prometheus/metrics`. |
+
+The instance's own Pods always reach every port of each other, and the operator's Pods (`--operator-pod-labels`) reach 9200. `networkPolicy: {}` therefore only locks transport on 9300 to the instance. See [Security model](../learn/security-model.md#recommended-networkpolicy).
 
 ### FileMount
 
@@ -93,10 +104,11 @@ Ports are 1024 to 65535; TCP ports must differ from each other and from 9200 and
 | `ingest`, `search` | `revision`, the pool's: the hash of everything fixed when one of its Pods starts, and Pods with another are rolled; `summary`, ready/desired as `kubectl get` prints it; `desired`, `ready`, `updated`, and the same per zone. |
 | `clusterSettings` | `generation` and `hash` last applied, and the owned `keys` (up to 512). |
 | `membership` | `kubernetes` once that provider's settings are persisted. |
+| `store.prefix` | The key prefix in use, recorded on the first pass. Write it down before deleting an instance whose data a new one may need. |
 | `conditions` | `Ready`, `Progressing`, `Degraded`, `ClusterSettingsApplied`. See [Status and conditions](../guides/status.md). |
 
 ## Printed columns
 
-`kubectl get oss` prints `Ready`; `Step`, the `Progressing` reason (the step a rollout is on, `Complete` once settled, or what stops it, such as `InvalidSpec`); `Ingest` and `Search`, each pool's ready Pods out of its desired count; and `Age`. `-o wide` adds `Revision`.
+`kubectl get oss` prints `Ready`; `Step`, the `Progressing` reason (the step a rollout is on, `Complete` once settled, or what stops it, such as `InvalidSpec`); `Ingest` and `Search`, each pool's ready Pods out of its desired count; and `Age`. `-o wide` adds `Revision` and `Prefix`.
 
 Back to the [Reference](../reference.md).

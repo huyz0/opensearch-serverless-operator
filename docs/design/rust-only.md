@@ -184,8 +184,10 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   however often the instance is reconciled meanwhile. The node accepts unknown
   keys and does not check every value at PUT time, so a typo is persisted as
   written.
-- **Instance prefix.** The store base is `<instance-uid>/`, so two instances
-  can share a bucket without sharing state.
+- **Instance prefix.** The store base is `spec.store.s3.prefix`, or
+  `<instance-uid>/` when unset, so two instances can share a bucket without
+  sharing state. The prefix in use is recorded in `status.store.prefix`. See
+  "Adopting data and network defaults" below.
 - **Zones.** Each zone in a pool is a group with its own replicas and
   `minServing` floor, a zonal PDB and hard zone affinity, as in v1alpha1. The
   node is told its zone with `node.attr.zone`.
@@ -302,8 +304,9 @@ annotations for `/_prometheus/metrics`, so the API has no switch for it.
   pool; without one the operator refuses the spec.
 - **Deletion** removes Pods, Services, PDBs, ConfigMaps and the runtime
   ServiceAccount, Role and RoleBinding. It never touches the bucket or the user's Secrets.
-  The `<instance-uid>/` prefix stays in the bucket. Removing it is the
-  platform's job and is documented.
+  The prefix stays in the bucket. Removing it is the platform's job and is
+  documented; a new instance created with `store.s3.prefix` set to it runs on
+  that data again.
 
 ### Kept and dropped
 
@@ -548,3 +551,52 @@ the same in total, only sooner. A per-pool `maxSurge` for search, which a
 zone of hundreds of readers needs, is the next step; it is a setting with a
 measured downside (many cold readers at once, a burst of GETs) and waits for
 a measurement of this change on a real cluster.
+
+## Adopting data and network defaults
+
+A review of the doc site as a newcomer found that a deleted instance could
+not be brought back onto its data (the base was always the UID), that plain
+HTTP on 9200 stayed on the role Services with `edge.tls` set, and that the
+operator kept no NetworkPolicy while transport on 9300 is signed but not
+encrypted.
+
+- **`spec.store.s3.prefix`** (optional, `^[A-Za-z0-9][A-Za-z0-9._-]*(/...)*/$`,
+  at most 256). Unset renders the same `<uid>/` base as before, so no revision
+  changes and no Pod rolls on upgrade. CEL lets it be set once (at creation,
+  or later for GitOps pinning) and never changed or removed; the operator
+  refuses as `InvalidSpec` any value other than `status.store.prefix` on an
+  instance that has recorded one. It also refuses, as `InvalidSpec`, the
+  newer of two instances in the namespace on the same endpoint, bucket and an
+  equal or nested prefix: the one already running (recorded prefix) wins, then
+  the older, then the lower UID, so creation times of one-second resolution
+  cannot flip it. The check reads instances from the cache and cannot see
+  other namespaces or clusters. `cluster.name` stays the instance name:
+  against the node binary on a file store, a node with another cluster name on
+  the same base served the old documents and cluster settings and replayed an
+  acknowledged but unpublished write (provisional).
+- **`spec.edge.tls.plainHTTP`**: `Exposed` (unset) or `PodOnly`. PodOnly takes
+  9200 off both role Services and sends the settings PUT to a Ready ingest
+  Pod's IP, a different Pod each 30 s retry period. Not a revision input. No
+  default: a CRD default is applied to stored objects, so `PodOnly` would cut
+  existing clients off on upgrade.
+- **`spec.networkPolicy`** `{clients, metrics}`: absent keeps no policy; set,
+  the operator keeps `<name>-nodes` (ingress only): the instance's Pods to all
+  ports, the operator's Pods (`--operator-pod-labels`) to 9200, `clients` (or
+  any source when empty, so load balancers and host-network sources pass) to
+  the client ports, `metrics` to 9200. Owned, cached on the instance label,
+  put back when edited, removed when the field goes. RBAC gains
+  `networkpolicies`; an operator without it cannot sync its cache, so
+  `install.yaml` ships both together.
+- Transport TLS is a node gap; the operator cannot add it.
+
+Decision (two independent reviews agreed on the prefix field with status and
+the overlap check, rejecting a name-derived default prefix, which would
+silently attach staging and production on a shared bucket to the same data,
+and a blocking finalizer, which stalls namespace deletion; both chose
+`plainHTTP` opt-in for the CRD-default reason above). They split on the
+NetworkPolicy default (on, locking transport for every instance, against
+opt-in); a third review chose opt-in, because nodes run outside the operator
+on the same bucket dial 9300 and would be cut off silently on an operator
+upgrade, and no CNI measurement shows the default winning. Turning
+`networkPolicy: {}` on by default waits for a kind test that refuses an
+outside Pod on 9300.
