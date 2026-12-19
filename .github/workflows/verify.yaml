@@ -69,7 +69,13 @@ jobs:
           ref=$(tr -d '[:space:]' < runtime/NODE_REF)
           [[ $ref =~ ^[0-9a-f]{40}$ ]] || { echo "runtime/NODE_REF must be a full commit"; exit 1; }
           grep -q "names.tsv at ${ref:0:8}," internal/rust/node_settings.txt ||
-            { echo "internal/rust/node_settings.txt is not from runtime/NODE_REF ${ref:0:8}"; exit 1; }
+            { echo "internal/rust/node_settings.txt does not name runtime/NODE_REF ${ref:0:8}"; exit 1; }
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://raw.githubusercontent.com/huyz0/opensearch-serverless/$ref/crates/node/src/boot/persisted/node_settings/names.tsv" |
+            grep -v '^#' | cut -f2 | sed '/^$/d' | LC_ALL=C sort > "$RUNNER_TEMP/names.txt"
+          grep -v '^#' internal/rust/node_settings.txt | LC_ALL=C sort |
+            diff - "$RUNNER_TEMP/names.txt" ||
+            { echo "internal/rust/node_settings.txt differs from names.tsv at runtime/NODE_REF: refresh it"; exit 1; }
 
   envtest:
     runs-on: ubuntu-24.04

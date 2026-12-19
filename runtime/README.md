@@ -27,15 +27,26 @@ mounts every writable path.
 
 ## Releases
 
-A `v*` tag runs `.github/workflows/release.yaml`. It builds `oss-node` in
-release mode with every feature (`reader,writer,coordinator,edge,kubernetes,plugins-native`)
-from the huyz0/opensearch-serverless commit in [`NODE_REF`](NODE_REF), builds
-this image and the operator image, and boots them on kind with RustFS through
-`tools/smoke.sh`. Only images that pass are copied by digest to
-`ghcr.io/huyz0/oss-node` and `ghcr.io/huyz0/oss-operator`, with build
-provenance and an SPDX SBOM attested. The GitHub release gets `install.yaml`
-and `instance.example.yaml` from `tools/release-manifests.sh`.
+A `v*` tag on `main` runs `.github/workflows/release.yaml`. Its build job,
+with read access only, builds `oss-node` in release mode with every feature
+(`reader,writer,coordinator,edge,kubernetes,plugins-native`) from the
+huyz0/opensearch-serverless commit in [`NODE_REF`](NODE_REF), builds this
+image and the operator image, and boots them on kind with RustFS through
+`tools/smoke.sh`. Only images that pass reach the publish job, the one job
+that can write packages: it pushes them by digest to `ghcr.io/huyz0/oss-node`
+and `ghcr.io/huyz0/oss-operator` and attests build provenance and an SPDX
+SBOM. The GitHub release gets `install.yaml` and `instance.example.yaml` from
+`tools/release-manifests.sh`; a tag with a `-`, such as `v0.1.0-rc1`, makes a
+prerelease. Images are linux/amd64.
+
+Running the workflow by hand runs the build job alone, a dry run of the
+release build that publishes nothing. Do that before the first tag and after
+moving `NODE_REF`.
+
+The first push creates both packages private. Once, in each package's
+settings on GitHub, make it public and link it to this repository, or nobody
+can pull the released images.
 
 To move the node commit, change `NODE_REF` and refresh
-`internal/rust/node_settings.txt` from that commit; Verify checks that they
-match. Run Smoke by hand with that `node_ref` before tagging.
+`internal/rust/node_settings.txt` from `names.tsv` at that commit; Verify
+compares the two.
