@@ -46,6 +46,7 @@ serverless.node.notifications_ports
 serverless.node.page_cache_bytes
 serverless.node.page_cache_dir
 serverless.node.page_cache_eviction_chances
+serverless.node.page_cache_keep
 serverless.node.plugin_upstreams
 serverless.node.plugins
 serverless.node.plugins_dir

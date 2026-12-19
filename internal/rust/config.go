@@ -22,9 +22,14 @@ import (
 
 // Paths and ports inside a node Pod.
 const (
-	configDir     = "/etc/opensearch"
-	dataDir       = "/var/lib/serverless"
-	pageCacheDir  = dataDir + "/pages"
+	configDir    = "/etc/opensearch"
+	dataDir      = "/var/lib/serverless"
+	pageCacheDir = dataDir + "/pages"
+	// cacheDir is where an Ephemeral or Persistent page-cache volume is
+	// mounted; the tier is a directory in it, since the node locks and
+	// empties the tier's directory and a mount point cannot be removed.
+	cacheDir      = dataDir + "/cache"
+	volumeTierDir = cacheDir + "/pages"
 	pluginsDir    = dataDir + "/plugins"
 	pluginsState  = dataDir + "/plugin-state"
 	edgeTLSDir    = "/etc/oss-edge/tls"
@@ -208,6 +213,14 @@ func pageCacheBytes(pool *v1alpha2.Pool) int64 {
 	return bytes
 }
 
+// tierDir is where a pool's nodes keep their page-cache tier.
+func tierDir(pool *v1alpha2.Pool) string {
+	if pool.VolumeType() == v1alpha2.PageCacheEmptyDir {
+		return pageCacheDir
+	}
+	return volumeTierDir
+}
+
 // memoryBytes is the node's memory budget: 75% of the Pod's memory request.
 func memoryBytes(pool *v1alpha2.Pool) int64 {
 	memory := pool.Resources.Requests[corev1.ResourceMemory]
@@ -249,8 +262,13 @@ func nodeSettings(instance *v1alpha2.OpenSearchServerless, role string) map[stri
 		"serverless.node.s3_access_key":    "${" + envAccessKey + "}",
 		"serverless.node.s3_secret_key":    "${" + envSecretKey + "}",
 		"serverless.node.memory_bytes":     strconv.FormatInt(memoryBytes(pool), 10),
-		"serverless.node.page_cache_dir":   pageCacheDir,
+		"serverless.node.page_cache_dir":   tierDir(pool),
 		"serverless.node.page_cache_bytes": strconv.FormatInt(pageCacheBytes(pool), 10),
+	}
+	if pool.VolumeType() == v1alpha2.PageCachePersistent {
+		// The slot's disk outlives the Pod: the node saves its tier when it
+		// stops cleanly and loads it when the slot's next Pod starts.
+		owned["serverless.node.page_cache_keep"] = "true"
 	}
 	if edge := spec.Edge; edge != nil {
 		if edge.TLS != nil {
@@ -319,7 +337,12 @@ func PoolRevisions(instance *v1alpha2.OpenSearchServerless, pinnedUIDs string) R
 	revisions := Revisions{}
 	for _, role := range instance.Spec.Roles() {
 		pool := instance.Spec.Pool(role)
-		revisions[role] = hashOf(shared, "pool", role, NodeConfig(instance, role), jsonOf(pool.Resources), jsonOf(pool.NodeSelector), jsonOf(pool.Tolerations))
+		parts := []string{shared, "pool", role, NodeConfig(instance, role), jsonOf(pool.Resources), jsonOf(pool.NodeSelector), jsonOf(pool.Tolerations)}
+		if pool.PageCache != nil && pool.PageCache.Volume != nil {
+			// Only when set, so an instance without one keeps its revision.
+			parts = append(parts, "volume", jsonOf(pool.PageCache.Volume))
+		}
+		revisions[role] = hashOf(parts...)
 	}
 	return revisions
 }

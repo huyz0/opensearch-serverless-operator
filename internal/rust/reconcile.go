@@ -225,7 +225,10 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 	logger := log.FromContext(ctx)
 	switch action.Kind {
 	case ActionCreate:
-		pod := NodePod(instance, action.Role, action.Zone, revisions[action.Role])
+		pod, result, err := r.podToCreate(ctx, instance, groups, action, revisions[action.Role])
+		if pod == nil {
+			return result, err
+		}
 		if err := r.Create(ctx, pod); err != nil {
 			// A ServiceAccount the Pod needs may be gone: check it again on
 			// the next pass rather than after recheckEvery.
@@ -250,6 +253,9 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		return ctrl.Result{RequeueAfter: progressRequeue}, nil
 	case ActionWait:
 		return ctrl.Result{RequeueAfter: progressRequeue}, nil
+	}
+	if err := r.collectClaims(ctx, instance, pods); err != nil {
+		return ctrl.Result{}, err
 	}
 	if settingsAfter > 0 {
 		return ctrl.Result{RequeueAfter: settingsAfter}, nil
