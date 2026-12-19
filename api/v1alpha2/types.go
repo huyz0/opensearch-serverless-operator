@@ -356,6 +356,7 @@ type NodeSettings map[string]string
 type SecretSettings map[string]SecretKeyReference
 
 // Pool is the nodes of one role.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.localCopies) || has(self.localCopies)",message="a pool's localCopies cannot be removed: its disks cannot shrink"
 // +kubebuilder:validation:XValidation:rule="has(self.resources.requests) && 'cpu' in self.resources.requests && 'memory' in self.resources.requests && quantity(string(self.resources.requests['memory'])).compareTo(quantity('768Mi')) >= 0",message="resources must request CPU and at least 768Mi of memory"
 type Pool struct {
 	// Zones lists the pool's availability zones.
@@ -369,9 +370,13 @@ type Pool struct {
 	// are not enough. The node's memory budget is 75% of the memory request.
 	// +required
 	Resources corev1.ResourceRequirements `json:"resources"`
-	// PageCache sizes the node's disk page-cache tier.
+	// PageCache sizes the node's disk page-cache tier. Not in mode EBS: the
+	// local-copy disk takes its place.
 	// +optional
 	PageCache *PageCache `json:"pageCache,omitempty"`
+	// LocalCopies sets this pool's own local-copy disk size in mode EBS.
+	// +optional
+	LocalCopies *PoolLocalCopies `json:"localCopies,omitempty"`
 	// NodeSettings adds opensearch.yml keys for this pool's nodes, over the
 	// instance's nodeSettings.
 	// +optional
@@ -395,6 +400,9 @@ type Pool struct {
 }
 
 // OpenSearchServerlessSpec is the desired instance.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.storage) || oldSelf.storage.mode != 'EBS' || (has(self.storage) && self.storage.mode == 'EBS')",message="storage.mode cannot change from EBS back to S3: an ebs index's only copies are on the node disks"
+// +kubebuilder:validation:XValidation:rule="!has(self.storage) || self.storage.mode != 'EBS' || ((!has(self.ingest) || !has(self.ingest.pageCache)) && (!has(self.search) || !has(self.search.pageCache)))",message="pageCache is not used in storage mode EBS: the local-copy disk takes its place"
+// +kubebuilder:validation:XValidation:rule="(has(self.storage) && self.storage.mode == 'EBS') || ((!has(self.ingest) || !has(self.ingest.localCopies)) && (!has(self.search) || !has(self.search.localCopies)))",message="a pool's localCopies is for storage mode EBS"
 // +kubebuilder:validation:XValidation:rule="has(self.ingest) || has(self.search)",message="at least one of ingest and search is required"
 // +kubebuilder:validation:XValidation:rule="!has(self.secretSettings) || self.secretSettings.all(k, !(has(self.nodeSettings) && k in self.nodeSettings) && !(has(self.ingest) && has(self.ingest.nodeSettings) && k in self.ingest.nodeSettings) && !(has(self.search) && has(self.search.nodeSettings) && k in self.search.nodeSettings))",message="a key is either a node setting or a secret setting, not both"
 type OpenSearchServerlessSpec struct {
@@ -472,6 +480,10 @@ type OpenSearchServerlessSpec struct {
 	// only locks transport. Absent, no policy is kept.
 	// +optional
 	NetworkPolicy *NetworkPolicy `json:"networkPolicy,omitempty"`
+	// Storage says where nodes keep what they hold: S3 (the default) or
+	// EBS, a disk per node kept across restarts.
+	// +optional
+	Storage *Storage `json:"storage,omitempty"`
 	// Ingest is the pool of ingest nodes, which own the write logs.
 	// +optional
 	Ingest *Pool `json:"ingest,omitempty"`
@@ -618,6 +630,9 @@ type OpenSearchServerlessStatus struct {
 	// may need to adopt.
 	// +optional
 	Store *StoreStatus `json:"store,omitempty"`
+	// Storage is the storage mode the cluster settings are persisted for.
+	// +optional
+	Storage *StorageStatus `json:"storage,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type

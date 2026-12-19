@@ -20,6 +20,7 @@ At least one of `ingest` and `search` is required; a working instance needs both
 | `plugins` | list of [Plugin](#plugin), up to 32 | Images that carry native plugin libraries. |
 | `pluginPolicy` | object | The node's `{"plugins": [...]}` policy. Changing it rolls Pods. |
 | `networkPolicy` | [NetworkPolicy](#networkpolicy) | When set, the operator keeps a NetworkPolicy over the instance's Pods. Absent, none. Never rolls Pods. |
+| `storage` | [Storage](#storage) | `mode: S3` (default) or `EBS`, a disk per node kept across restarts. See [Storage mode EBS](../guides/ebs-mode.md). |
 | `ingest` | [Pool](#pool) | The ingest nodes, which own the write logs. |
 | `search` | [Pool](#pool) | The search nodes. |
 
@@ -60,6 +61,16 @@ Ports are 1024 to 65535; TCP ports must differ from each other and from 9200 and
 
 The instance's own Pods always reach every port of each other, and the operator's Pods (`--operator-pod-labels`) reach 9200. `networkPolicy: {}` therefore only locks transport on 9300 to the instance. See [Security model](../learn/security-model.md#recommended-networkpolicy).
 
+### Storage
+
+| Field | Type | Notes |
+|---|---|---|
+| `mode` | `S3` (default) or `EBS` | Can change from S3 to EBS, not back. EBS needs nodes in at least 3 zones and refuses `pageCache`. |
+| `localCopies.storageClassName` | string | The disks' class, which must bind `WaitForFirstConsumer`. Unset, the cluster's default. Cannot change. |
+| `localCopies.size` | quantity, required in EBS | Each node's disk, at least 10Gi. Can grow, not shrink. |
+| `localCopies.quorumLogSize` | quantity | The quorum log replica's share. Default a quarter of the smallest disk, at most 64Gi, fixed when the mode is first persisted (`status.storage.quorumLogBytes`). Cannot change. |
+| `localCopies.replaceLost` | boolean, default true | Start a slot on a new disk once its claim is `Lost` or its PersistentVolume is gone. |
+
 ### FileMount
 
 | Field | Type | Notes |
@@ -80,9 +91,10 @@ The instance's own Pods always reach every port of each other, and the operator'
 |---|---|---|
 | `zones` | list of [Zone](#zone), 1 to 16, required | Keyed by `name`. |
 | `resources` | ResourceRequirements, required | Must request CPU and at least 768Mi of memory. The node's memory budget is 75% of the request. |
-| `pageCache.size` | quantity | Disk page-cache tier. Default 1Gi, at least 1Mi. With a `Persistent` volume it can grow but not shrink. |
+| `pageCache.size` | quantity | Disk page-cache tier. Default 1Gi, at least 1Mi. With a `Persistent` volume it can grow but not shrink. Refused in storage mode EBS. |
 | `pageCache.volume.type` | `EmptyDir`, `Ephemeral` or `Persistent` | Where the tier lives: the Pod's `data` volume (default), a generic ephemeral volume, or a claim per slot kept across Pods. See [Keep page caches across restarts](../guides/cache-volumes.md). |
 | `pageCache.volume.storageClassName` | string | Class of `Ephemeral` and `Persistent` volumes, which must bind `WaitForFirstConsumer`; unset, the cluster's default. A `Persistent` cache keeps it. |
+| `localCopies.size` | quantity | In storage mode EBS, this pool's disk size instead of `storage.localCopies.size`. |
 | `nodeSettings` | map | Layered over the instance's `nodeSettings`. |
 | `minReadySeconds` | integer, 0 to 3600 | Default 30. |
 | `nodeSelector` | map | Added to the zone affinity. |
@@ -94,7 +106,7 @@ The instance's own Pods always reach every port of each other, and the operator'
 |---|---|---|
 | `name` | string, required | The exact `topology.kubernetes.io/zone` value: letters, digits, `-`, `_`, `.`, up to 63 characters. |
 | `replicas` | integer, 0 to 1000, required | Node Pods in the zone. |
-| `minServing` | integer, default 0 | The zone's floor, 0 to `replicas`. Also the zonal PDB's `minAvailable`. |
+| `minServing` | integer, default 0 | The zone's floor, 0 to `replicas`. Also the zonal PDB's `minAvailable`. In storage mode EBS it must be below `replicas`, since a roll restarts Pods in place, and one instance-wide PDB with `maxUnavailable: 1` replaces the zonal ones. |
 
 ## status
 
@@ -106,8 +118,9 @@ The instance's own Pods always reach every port of each other, and the operator'
 | `ingest`, `search` | `revision`, the pool's: the hash of everything fixed when one of its Pods starts, and Pods with another are rolled; `summary`, ready/desired as `kubectl get` prints it; `desired`, `ready`, `updated`, and the same per zone. |
 | `clusterSettings` | `generation` and `hash` last applied, and the owned `keys` (up to 512). |
 | `membership` | `kubernetes` once that provider's settings are persisted. |
+| `storage` | `mode: EBS` once the mode's read-at-start settings are persisted; `enabled` once `serverless.storage.ebs.enabled` is, and kept from then on; `quorumLogBytes`, the quorum log cap persisted with the mode. |
 | `store.prefix` | The key prefix in use, recorded on the first pass. Write it down before deleting an instance whose data a new one may need. |
-| `conditions` | `Ready`, `Progressing`, `Degraded`, `ClusterSettingsApplied`. See [Status and conditions](../guides/status.md). |
+| `conditions` | `Ready`, `Progressing`, `Degraded`, `ClusterSettingsApplied`, and `StorageReady` and `Evacuation` in mode EBS. See [Status and conditions](../guides/status.md). |
 
 ## Printed columns
 

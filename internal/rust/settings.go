@@ -107,14 +107,18 @@ func membershipSettings(instance *v1alpha2.OpenSearchServerless) map[string]apie
 // serverless.membership.* key, so the two never overlap.
 func wantedSettings(instance *v1alpha2.OpenSearchServerless) map[string]apiextensionsv1.JSON {
 	membership := membershipSettings(instance)
-	if membership == nil {
+	ebs := ebsClusterSettings(instance, fleetReady(instance))
+	if membership == nil && ebs == nil {
 		return instance.Spec.ClusterSettings
 	}
-	wanted := make(map[string]apiextensionsv1.JSON, len(instance.Spec.ClusterSettings)+len(membership))
+	wanted := make(map[string]apiextensionsv1.JSON, len(instance.Spec.ClusterSettings)+len(membership)+len(ebs))
 	for k, v := range instance.Spec.ClusterSettings {
 		wanted[k] = v
 	}
 	for k, v := range membership {
+		wanted[k] = v
+	}
+	for k, v := range ebs {
 		wanted[k] = v
 	}
 	return wanted
@@ -249,6 +253,12 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 	if membershipSettings(instance) != nil {
 		// The provider is persisted: the Pods roll once onto it.
 		instance.Status.Membership = instance.Spec.Membership
+	}
+	if instance.Spec.EBS() {
+		// The read-at-start settings are persisted: the Pods roll once onto
+		// them; storage.ebs.enabled follows once they have.
+		_, enabled := wanted["serverless.storage.ebs.enabled"]
+		instance.Status.Storage = &v1alpha2.StorageStatus{Mode: v1alpha2.StorageEBS, Enabled: enabled, QuorumLogBytes: quorumLogBytes(instance)}
 	}
 	r.setCondition(instance, ConditionClusterSettings, metav1.ConditionTrue, "Applied",
 		fmt.Sprintf("%d settings persisted at generation %d", len(keys), instance.Generation))

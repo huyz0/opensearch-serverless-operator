@@ -28,6 +28,8 @@ type Action struct {
 	Zone   string
 	Pod    *corev1.Pod
 	Reason string
+	// Slot is the Pod slot a storage mode EBS action is about.
+	Slot int
 }
 
 // Group is the Pods of one role in one zone.

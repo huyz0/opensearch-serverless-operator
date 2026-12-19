@@ -135,8 +135,13 @@ func PDBName(instance *v1alpha2.OpenSearchServerless, role, zone string) string 
 	return instance.Name + "-" + role + "-" + shortHash(zone)
 }
 
-// PDBs renders one budget per role and zone that keeps minServing Pods.
+// PDBs renders one budget per role and zone that keeps minServing Pods; in
+// mode EBS instead one instance-wide budget, since the eviction API refuses
+// a Pod that two budgets select.
 func PDBs(instance *v1alpha2.OpenSearchServerless) []*policyv1.PodDisruptionBudget {
+	if instance.Spec.EBS() {
+		return []*policyv1.PodDisruptionBudget{ebsPDB(instance)}
+	}
 	var pdbs []*policyv1.PodDisruptionBudget
 	for _, role := range instance.Spec.Roles() {
 		for _, zone := range instance.Spec.Pool(role).Zones {

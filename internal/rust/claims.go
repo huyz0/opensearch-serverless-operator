@@ -35,8 +35,14 @@ func (r *Reconciler) checkStorageClass(ctx context.Context, pool *v1alpha2.Pool)
 	if pool.VolumeType() == v1alpha2.PageCacheEmptyDir {
 		return nil
 	}
+	return r.checkClassNamed(ctx, pool.StorageClassName(), "pageCache.volume")
+}
+
+// checkClassNamed checks the class a field names, or the cluster's default
+// class, the way checkStorageClass describes.
+func (r *Reconciler) checkClassNamed(ctx context.Context, name *string, field string) error {
 	var class *storagev1.StorageClass
-	if name := pool.StorageClassName(); name != nil {
+	if name != nil {
 		var have storagev1.StorageClass
 		err := r.Direct.Get(ctx, client.ObjectKey{Name: *name}, &have)
 		if apierrors.IsForbidden(err) {
@@ -66,7 +72,7 @@ func (r *Reconciler) checkStorageClass(ctx context.Context, pool *v1alpha2.Pool)
 			}
 		}
 		if class == nil {
-			return errNotZonal{"pageCache.volume names no storageClassName and the cluster has no default StorageClass"}
+			return errNotZonal{field + " names no storageClassName and the cluster has no default StorageClass"}
 		}
 	}
 	if class.VolumeBindingMode == nil || *class.VolumeBindingMode != storagev1.VolumeBindingWaitForFirstConsumer {
@@ -295,6 +301,11 @@ func stranded(pod *corev1.Pod, now time.Time) bool {
 // made again with new disks. The disk is a cache, so only its warmth is
 // lost; without this the slot would wait for someone to delete the claim.
 func (r *Reconciler) releaseStranded(ctx context.Context, instance *v1alpha2.OpenSearchServerless, pods []*corev1.Pod, now time.Time) error {
+	if instance.Spec.EBS() {
+		// In mode EBS the disk holds data: a lost disk is replaced only
+		// when it is gone (replaceDisk), never because its zone has no node.
+		return nil
+	}
 	for _, pod := range pods {
 		if !stranded(pod, now) {
 			continue

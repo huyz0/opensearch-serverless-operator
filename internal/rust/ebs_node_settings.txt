@@ -1,0 +1,8 @@
+# Node-local setting keys of the oss-node's EBS mode that the node of
+# runtime/NODE_REF does not read yet, copied from huyz0/opensearch-serverless
+# crates/node/src/boot/persisted/node_settings/names.tsv on feature/ebs-mode
+# at 2d5bb5b4. Accepted only in storage mode EBS; drop each key once
+# node_settings.txt has it.
+serverless.node.local_copy_bytes
+serverless.node.local_copy_dir
+serverless.node.local_copy_max_extents

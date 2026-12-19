@@ -25,6 +25,12 @@ var noteworthy = map[string]map[string]string{
 		"Applied":     corev1.EventTypeNormal,
 		"ApplyFailed": corev1.EventTypeWarning,
 	},
+	ConditionStorage: {
+		"Enabled": corev1.EventTypeNormal,
+	},
+	ConditionEvacuation: {
+		"EvacuationBlocked": corev1.EventTypeWarning,
+	},
 }
 
 // announce records an event for each noteworthy condition whose reason
