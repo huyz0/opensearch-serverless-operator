@@ -16,6 +16,7 @@ var noteworthy = map[string]map[string]string{
 		"Ready":                  corev1.EventTypeNormal,
 		"InvalidSpec":            corev1.EventTypeWarning,
 		"CredentialsUnavailable": corev1.EventTypeWarning,
+		"PrefixInUse":            corev1.EventTypeWarning,
 	},
 	ConditionDegraded: {
 		"BelowFloor": corev1.EventTypeWarning,

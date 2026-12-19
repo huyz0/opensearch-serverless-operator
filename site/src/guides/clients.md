@@ -23,7 +23,7 @@ The operator creates `ClusterIP` Services only. To reach them from outside, add 
 - **A load balancer per pool.** A `Service` of type `LoadBalancer` with the same selector as the pool's Service (`serverless.opensearch.org/instance: <name>` and `serverless.opensearch.org/role: ingest` or `search`) and the TLS port. With `edge.tls`, the node terminates TLS, so the load balancer passes TCP through and client certificates still work.
 - **An Ingress or Gateway per pool**, one host each, for example `write.search.example.com` and `read.search.example.com`. If the Ingress terminates TLS and forwards to 9200, traffic inside the cluster is clear text, and the node sees the proxy rather than a client certificate.
 
-Do not expose 9200 outside the cluster; see [Security model](../learn/security-model.md). Splitting one host by path and method, as the node's [deployment guide](https://github.com/huyz0/opensearch-serverless/blob/main/docs/deployment.md#two-pools-behind-one-ingress) describes, needs a proxy that can route on the method; standard Ingress cannot.
+Do not expose 9200 outside the cluster. With `edge.tls`, set `plainHTTP: PodOnly` so the role Services carry only the TLS port, and `networkPolicy.clients` to name who may connect; see [Security model](../learn/security-model.md). Splitting one host by path and method, as the node's [deployment guide](https://github.com/huyz0/opensearch-serverless/blob/main/docs/deployment.md#two-pools-behind-one-ingress) describes, needs a proxy that can route on the method; standard Ingress cannot.
 
 ## Authentication
 

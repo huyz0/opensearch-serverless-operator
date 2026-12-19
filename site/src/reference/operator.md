@@ -11,6 +11,8 @@ The operator is one binary, `cmd/oss-operator`, run as a single-replica Deployme
 | `--workers` | `4` | Instances reconciled at once, so one slow settings PUT (up to 10 s) does not hold the others. |
 | `--health-probe-bind-address` | `:8081` | Serves `/healthz` and `/readyz`. |
 | `--metrics-bind-address` | `0` (off) | Controller metrics listen address. |
+| `--operator-namespace` | `$POD_NAMESPACE` | The operator's own namespace. An instance in another namespace selects the operator there in its NetworkPolicy. |
+| `--operator-pod-labels` | `app.kubernetes.io/name=oss-operator` | Labels of the operator's own Pods, `k=v[,k=v]`. An instance's NetworkPolicy admits them to 9200 for the settings PUT; change it if you relabel the Deployment. |
 
 ## Deployment
 
@@ -27,6 +29,7 @@ A namespaced Role in [`config/rust/rbac.yaml`](https://github.com/huyz0/opensear
 | `opensearchserverlesses/finalizers` | update | owner references |
 | `pods` | get, list, watch, create, delete | node Pods |
 | `configmaps`, `services`, `poddisruptionbudgets` | get, list, watch, create, update, delete | rendered objects |
+| `networkpolicies` | get, list, watch, create, update, delete | the policy `spec.networkPolicy` asks for |
 | `serviceaccounts` | get, create | node identity for Kubernetes membership |
 | `roles` | get, create, update | the node's EndpointSlice access |
 | `rolebindings` | get, create, update, delete | the same; deleted and recreated if its `roleRef` changed |
@@ -35,6 +38,6 @@ A namespaced Role in [`config/rust/rbac.yaml`](https://github.com/huyz0/opensear
 | `events` | create, patch | events |
 | `leases` | get, create, update | leader election |
 
-It never lists Secrets, and it caches only objects carrying an instance's UID label.
+It never lists Secrets, and it caches Pods, ConfigMaps, Services, disruption budgets and NetworkPolicies only when they carry an instance's UID label.
 
 Back to the [Reference](../reference.md).

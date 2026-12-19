@@ -65,6 +65,15 @@ var knownNodeSettings = func() map[string]bool {
 	return known
 }()
 
+// StorePrefix is the key prefix of the instance's data in its bucket:
+// spec.store.s3.prefix, or the instance's UID and a slash.
+func StorePrefix(instance *v1alpha2.OpenSearchServerless) string {
+	if prefix := instance.Spec.Store.S3.Prefix; prefix != "" {
+		return prefix
+	}
+	return string(instance.UID) + "/"
+}
+
 // instanceName keeps every derived name valid: <name>-transport as a Service
 // name, <name>-<role>-<10 hex> as a ConfigMap name and the name as a label.
 var instanceName = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,40}[a-z0-9])?$`)
@@ -82,6 +91,14 @@ func Validate(instance *v1alpha2.OpenSearchServerless) error {
 	}
 	if err := validatePluginPolicy(spec); err != nil {
 		return err
+	}
+	if err := validateNetworkPolicy(spec.NetworkPolicy); err != nil {
+		return err
+	}
+	// The API server allows setting the prefix once on a running instance;
+	// only the prefix already in use keeps the running nodes on their data.
+	if store := instance.Status.Store; store != nil && store.Prefix != "" && StorePrefix(instance) != store.Prefix {
+		return fmt.Errorf("store.s3.prefix: %q differs from the prefix this instance already uses, %q; it can only be set to that one", StorePrefix(instance), store.Prefix)
 	}
 	if spec.Membership == v1alpha2.MembershipKubernetes && spec.Ingest == nil {
 		return fmt.Errorf("membership: kubernetes is persisted through the ingest pool, so it needs one")
@@ -222,7 +239,7 @@ func nodeSettings(instance *v1alpha2.OpenSearchServerless, role string) map[stri
 	owned := map[string]string{
 		"cluster.name":                     instance.Name,
 		"serverless.node.roles":            role,
-		"serverless.node.base":             string(instance.UID) + "/",
+		"serverless.node.base":             StorePrefix(instance),
 		"serverless.node.http_addr":        "0.0.0.0:" + strconv.Itoa(httpPort),
 		"serverless.node.transport_addr":   "0.0.0.0:" + strconv.Itoa(transportPort),
 		"serverless.node.store":            "s3",

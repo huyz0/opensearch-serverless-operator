@@ -15,7 +15,7 @@ The conditions on the `OpenSearchServerless` object are the first signal; [Statu
 
 ## Node metrics
 
-Every node Pod serves Prometheus text at `GET /_prometheus/metrics` on 9200 and carries the `prometheus.io/scrape`, `prometheus.io/port` and `prometheus.io/path` annotations.
+Every node Pod serves Prometheus text at `GET /_prometheus/metrics` on 9200 and carries the `prometheus.io/scrape`, `prometheus.io/port` and `prometheus.io/path` annotations. With `networkPolicy` set, list the scraper under `networkPolicy.metrics`, or it is cut off whenever `clients` is narrowed or `plainHTTP` is `PodOnly`.
 
 With `security` on, that route needs a user with `all_access`, so a scraper that follows the annotations alone collects 401s. Give the scrape job Basic credentials (a dedicated user is better than the admin), and scrape over the pod network, not through a Service, so every Pod is counted.
 

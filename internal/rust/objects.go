@@ -96,6 +96,12 @@ func edgePorts(instance *v1alpha2.OpenSearchServerless) []corev1.ServicePort {
 	return ports
 }
 
+// plainHTTPPodOnly reports whether 9200 stays off the role Services.
+func plainHTTPPodOnly(instance *v1alpha2.OpenSearchServerless) bool {
+	edge := instance.Spec.Edge
+	return edge != nil && edge.TLS != nil && edge.TLS.PlainHTTP == v1alpha2.PlainHTTPPodOnly
+}
+
 func servicePort(name string, port int32) corev1.ServicePort {
 	return corev1.ServicePort{Name: name, Port: port, TargetPort: intstr.FromString(name), Protocol: corev1.ProtocolTCP}
 }
@@ -106,7 +112,11 @@ func Services(instance *v1alpha2.OpenSearchServerless) []*corev1.Service {
 	for _, role := range instance.Spec.Roles() {
 		selector := baseLabels(instance)
 		selector[LabelRole] = role
-		ports := append([]corev1.ServicePort{servicePort("http", httpPort)}, edgePorts(instance)...)
+		var ports []corev1.ServicePort
+		if !plainHTTPPodOnly(instance) {
+			ports = append(ports, servicePort("http", httpPort))
+		}
+		ports = append(ports, edgePorts(instance)...)
 		services = append(services, &corev1.Service{
 			ObjectMeta: objectMeta(instance, RoleServiceName(instance, role), map[string]string{LabelRole: role}),
 			Spec:       corev1.ServiceSpec{Selector: selector, Ports: ports},

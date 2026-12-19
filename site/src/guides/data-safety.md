@@ -2,15 +2,25 @@
 
 The bucket is the only durable copy of an instance. Pods, volumes and the operator can all be lost without losing an acknowledged write, but a deleted object in the bucket, a deleted bucket or a lost instance UID cannot be repaired by anything in the cluster. This page lists those risks and what to set up against each.
 
-## The instance UID is the key to the data
+## The prefix is the key to the data
 
-Every node of an instance stores under `<instance-uid>/` in the bucket, where the UID is the `OpenSearchServerless` object's Kubernetes UID. An instance that is deleted and created again, even with the same name, spec and bucket, gets a new UID and starts empty. The old prefix stays in the bucket, but no field of the spec can point a new instance at it.
+Every node of an instance stores under one prefix in the bucket: `spec.store.s3.prefix` if set, otherwise the instance's Kubernetes UID and a slash. The operator records it in `status.store.prefix` (`kubectl get oss -o wide` shows it). An instance that is deleted and created again without a prefix gets a new UID and starts empty; the old data stays in the bucket under the old prefix.
 
-So, until the API can adopt an existing prefix:
+### Bring a deleted instance back
 
-- **Do not delete an instance you want to keep**, and do not delete its namespace. Owner references make Kubernetes delete everything the instance owns with it.
-- **Guard against it.** Restrict `delete` on `opensearchserverlesses` with RBAC, or with a validating admission policy that refuses deletes of instances carrying a label such as `protect: "true"`. GitOps tools that prune should not prune these objects.
-- **Back up the object.** A backup of the namespace's objects (for example with Velero) does not help: a restored object gets a new UID. Record each instance's UID (`kubectl get oss <name> -o jsonpath='{.metadata.uid}'`) next to its bucket, so a person can at least find the data.
+1. Find the old prefix: from your records of `status.store.prefix`, or by looking in the bucket for a top-level `<uid>/` holding `cluster/`, `indices/` and `shards/`.
+2. Make sure nothing runs on it any more: no instance in any namespace or cluster. In its own namespace the operator holds the new instance back (`PrefixInUse`) while another instance runs on the same bucket and prefix, and while a deleted instance's Pods are still stopping. It cannot see other namespaces or clusters, and two fleets on one prefix would both write the same shards.
+3. Create the instance with the same bucket and `store.s3.prefix: <old-uid>/`. Its name can differ. The nodes open the old indices, cluster settings and security configuration, and replay acknowledged writes the old nodes had not published yet, once the old nodes' leases have lapsed (60 s by default).
+
+Checked against the node binary on a local file store (provisional): a node with another cluster name on the same prefix served the old documents and cluster settings, and a write acknowledged by a node killed before it published became searchable on the new one within about half a minute.
+
+`prefix` can be set or removed, but not changed from one value to another in one step. On a running instance, setting it to the prefix already in use pins it in the spec for GitOps; any other value is `InvalidSpec`, and nothing changes until it is removed again.
+
+### Guard against deletion anyway
+
+- **Do not delete an instance you want to keep**, and do not delete its namespace. Owner references make Kubernetes delete everything the instance owns with it, and clients are down until a new instance has adopted the data.
+- **Restrict deletes.** Limit `delete` on `opensearchserverlesses` with RBAC, or with a validating admission policy that refuses deletes of instances carrying a label such as `protect: "true"`. GitOps tools that prune should not prune these objects.
+- **Write the prefix down.** Keep each instance's `status.store.prefix` next to its bucket, or set `store.s3.prefix` in the spec you keep in Git. A backup of the object itself (for example with Velero) restores it with a new UID, so restore it with `prefix` set.
 
 ## Protect the bucket
 

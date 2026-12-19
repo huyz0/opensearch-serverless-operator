@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -184,14 +186,13 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 		r.setCondition(instance, ConditionClusterSettings, metav1.ConditionFalse, "NoIngestPool", "cluster settings are applied through the ingest pool")
 		return 0, nil
 	}
-	ready := false
+	var readyIngest []*corev1.Pod
 	for _, pod := range pods {
 		if _, ok := readySince(pod); ok && pod.Labels[LabelRole] == v1alpha2.RoleIngest {
-			ready = true
-			break
+			readyIngest = append(readyIngest, pod)
 		}
 	}
-	if !ready {
+	if len(readyIngest) == 0 {
 		r.setCondition(instance, ConditionClusterSettings, metav1.ConditionFalse, "WaitingForIngest", "waiting for a ready ingest Pod")
 		return settingsRetry, nil
 	}
@@ -200,7 +201,11 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 	if !last.IsZero() && r.Now().Sub(last) < settingsRetry {
 		return settingsRetry - r.Now().Sub(last), nil
 	}
-	url := fmt.Sprintf("http://%s.%s.svc:%d", RoleServiceName(instance, v1alpha2.RoleIngest), instance.Namespace, httpPort)
+	url := settingsURL(instance, readyIngest, r.Now())
+	if url == "" {
+		r.setCondition(instance, ConditionClusterSettings, metav1.ConditionFalse, "WaitingForIngest", "waiting for a ready ingest Pod with an IP")
+		return settingsRetry, nil
+	}
 	body, keys := clusterSettingsBody(wanted, applied.Keys)
 	// Own the union first: the old keys, which this PUT may reset, and the
 	// new ones, which it sets. A status write that fails here sends nothing.
@@ -271,4 +276,25 @@ func droppedKeys(owned []string, spec map[string]apiextensionsv1.JSON) []string 
 		}
 	}
 	return dropped
+}
+
+// settingsURL is where the settings PUT goes: the ingest Service, or, when
+// plain HTTP is off the Services, a Ready ingest Pod with an IP ("" if none). The Pod changes with
+// each retry period, so one Pod that keeps failing does not stall the PUT.
+func settingsURL(instance *v1alpha2.OpenSearchServerless, readyIngest []*corev1.Pod, now time.Time) string {
+	if !plainHTTPPodOnly(instance) {
+		return fmt.Sprintf("http://%s.%s.svc:%d", RoleServiceName(instance, v1alpha2.RoleIngest), instance.Namespace, httpPort)
+	}
+	var addressed []*corev1.Pod
+	for _, pod := range readyIngest {
+		if pod.Status.PodIP != "" {
+			addressed = append(addressed, pod)
+		}
+	}
+	if len(addressed) == 0 {
+		return ""
+	}
+	sort.Slice(addressed, func(i, j int) bool { return addressed[i].Name < addressed[j].Name })
+	pod := addressed[int(now.Unix()/int64(settingsRetry/time.Second))%len(addressed)]
+	return "http://" + net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(httpPort))
 }

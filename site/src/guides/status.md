@@ -6,8 +6,8 @@ The instance's status says what the operator is doing and why it is waiting, so 
 
 | Condition | True means | Reasons |
 |---|---|---|
-| `Ready` | every role and zone has its replicas ready at the current revision | `Ready`; when false: `Progressing`, `InvalidSpec`, `CredentialsUnavailable` |
-| `Progressing` | a rollout, scale or repair is under way | the step, below; when false: `Complete`, `InvalidSpec`, `CredentialsUnavailable` |
+| `Ready` | every role and zone has its replicas ready at the current revision | `Ready`; when false: `Progressing`, `InvalidSpec`, `CredentialsUnavailable`, `PrefixInUse` |
+| `Progressing` | a rollout, scale or repair is under way | the step, below; when false: `Complete`, `InvalidSpec`, `CredentialsUnavailable`, `PrefixInUse` |
 | `Degraded` | some zone has fewer ready Pods than `minServing` | `BelowFloor`; `AtOrAboveFloor` when false |
 | `ClusterSettingsApplied` | `clusterSettings` are persisted | `Applied`, `NothingToApply`; when false: `WaitingForIngest`, `NoIngestPool`, `ApplyFailed` |
 
@@ -42,7 +42,7 @@ A typical refusal is an edge whose buffers do not fit the memory pool; see [List
 
 ## Events
 
-The operator records an event on the instance for each Pod it creates or deletes (`CreatedPod`, `DeletedPod`, with the role, zone and cause), and when a condition reaches a state worth knowing: `Ready`, `InvalidSpec` and `CredentialsUnavailable` for `Ready`; `BelowFloor` for `Degraded`, when a zone that had been at its floor drops below it (a new instance or zone starts below its floor while it boots, which is not news); `Applied` and `ApplyFailed` for cluster settings. Problems are `Warning` events. An event is recorded only when the reason changes, so a settled instance, or one retrying the same failure, records nothing more.
+The operator records an event on the instance for each Pod it creates or deletes (`CreatedPod`, `DeletedPod`, with the role, zone and cause), and when a condition reaches a state worth knowing: `Ready`, `InvalidSpec`, `CredentialsUnavailable` and `PrefixInUse` for `Ready`; `BelowFloor` for `Degraded`, when a zone that had been at its floor drops below it (a new instance or zone starts below its floor while it boots, which is not news); `Applied` and `ApplyFailed` for cluster settings. Problems are `Warning` events. An event is recorded only when the reason changes, so a settled instance, or one retrying the same failure, records nothing more.
 
 ```bash
 kubectl -n oss-system describe oss demo
@@ -51,7 +51,8 @@ kubectl -n oss-system get events --field-selector involvedObject.name=demo
 
 ## Spec and credential errors
 
-- `InvalidSpec`: something the API server could not check, such as an unknown `serverless.node.*` key or a bad plugin policy. `Progressing` turns false with the same reason, since nothing moves until the spec is fixed; the pool counts are those of the last pass that could plan. The message says which. See [Node and cluster settings](settings.md).
+- `InvalidSpec`: something the API server could not check, such as an unknown `serverless.node.*` key, a bad plugin policy or NetworkPolicy peer, or a `store.s3.prefix` other than the one the instance already uses. `Progressing` turns false with the same reason, since nothing moves until the spec is fixed; the pool counts are those of the last pass that could plan. The message says which. See [Node and cluster settings](settings.md).
+- `PrefixInUse`: another instance of the namespace already runs on the same bucket and an overlapping prefix, or the prefix this instance adopts may still be written by Pods of a deleted instance that are stopping. Nothing is created; it is checked again every 30 s, so the instance starts once the other or its Pods are gone. See [Protect the data](data-safety.md#bring-a-deleted-instance-back).
 - `CredentialsUnavailable`: a pinned Secret is missing, is not immutable, lacks a key, or the admin password does not match its hash. The operator checks again every minute. See [Security](security.md).
 
 Back to [Operations](../operations.md).
