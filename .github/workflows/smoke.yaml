@@ -15,6 +15,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/smoke.yaml
+      - .github/actions/**
       - tools/smoke.sh
       - test/e2e/**
       - api/**
@@ -95,62 +96,7 @@ jobs:
           echo "oss-node from opensearch-serverless $(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Start a local registry, kind and RustFS
-        run: |
-          curl --fail --location --retry 3 --output "$RUNNER_TEMP/kind" \
-            "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
-          printf '%s  %s\n' "$KIND_SHA256" "$RUNNER_TEMP/kind" | sha256sum --check -
-          chmod +x "$RUNNER_TEMP/kind"
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-
-          docker run -d --restart=always --name kind-registry -p 127.0.0.1:5001:5000 "$REGISTRY_IMAGE"
-          # Two zones: two zone-a workers, so a lost node's Pods have
-          # somewhere to go, and one zone-b worker to lose a zone. The
-          # control plane maps the chaos suite's NodePorts to the runner.
-          "$RUNNER_TEMP/kind" create cluster --wait 180s --config - <<'EOF'
-          kind: Cluster
-          apiVersion: kind.x-k8s.io/v1alpha4
-          containerdConfigPatches:
-            - |-
-              [plugins."io.containerd.grpc.v1.cri".registry]
-                config_path = "/etc/containerd/certs.d"
-          nodes:
-            - role: control-plane
-              extraPortMappings:
-                - {containerPort: 30920, hostPort: 30920, listenAddress: 127.0.0.1}
-                - {containerPort: 30921, hostPort: 30921, listenAddress: 127.0.0.1}
-            - role: worker
-              labels: {topology.kubernetes.io/zone: zone-a}
-            - role: worker
-              labels: {topology.kubernetes.io/zone: zone-a}
-            - role: worker
-              labels: {topology.kubernetes.io/zone: zone-b}
-          EOF
-          for node in $("$RUNNER_TEMP/kind" get nodes); do
-            docker exec "$node" mkdir -p /etc/containerd/certs.d/localhost:5001
-            printf '[host."http://kind-registry:5000"]\n' |
-              docker exec -i "$node" cp /dev/stdin /etc/containerd/certs.d/localhost:5001/hosts.toml
-          done
-          docker network connect kind kind-registry
-
-          docker run -d --name rustfs --network kind -p 127.0.0.1:9000:9000 \
-            -e RUSTFS_ACCESS_KEY="$S3_ACCESS_KEY" -e RUSTFS_SECRET_KEY="$S3_SECRET_KEY" \
-            -e RUSTFS_VOLUMES=/data -e RUSTFS_ADDRESS=0.0.0.0:9000 -e RUSTFS_CONSOLE_ENABLE=false \
-            -v rustfs-data:/data "$RUSTFS_IMAGE"
-          for _ in $(seq 60); do
-            code=$(curl --silent --output /dev/null --write-out '%{http_code}' \
-              --aws-sigv4 aws:amz:us-east-1:s3 --user "$S3_ACCESS_KEY:$S3_SECRET_KEY" \
-              -X PUT "http://127.0.0.1:9000/$S3_BUCKET" || true)
-            [ "$code" = 200 ] && break
-            sleep 1
-          done
-          [ "$code" = 200 ] || { docker logs rustfs; echo "could not create the bucket: $code"; exit 1; }
-          code=$(curl --silent --output /dev/null --write-out '%{http_code}' \
-            --aws-sigv4 aws:amz:us-east-1:s3 --user "$S3_ACCESS_KEY:$S3_SECRET_KEY" \
-            -X PUT "http://127.0.0.1:9000/chaos")
-          [ "$code" = 200 ] || { echo "could not create the chaos bucket: $code"; exit 1; }
-          rustfs_ip=$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").IPAddress}}' rustfs)
-          echo "S3_ENDPOINT=http://$rustfs_ip:9000" >> "$GITHUB_ENV"
-          echo "RUSTFS_IP=$rustfs_ip" >> "$GITHUB_ENV"
+        uses: ./.github/actions/kind-rustfs
 
       - name: Build and push the images
         run: |

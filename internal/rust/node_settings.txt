@@ -1,7 +1,8 @@
 # Node-local setting keys of oss-node, copied from huyz0/opensearch-serverless
-# crates/node/src/boot/persisted/node_settings/names.tsv at 54fbf953.
+# crates/node/src/boot/persisted/node_settings/names.tsv at d51703b7, the commit in runtime/NODE_REF.
 # Refresh: cut -f2 of that file, sorted, without comment lines.
 cluster.name
+discovery.seed_hosts
 node.name
 serverless.membership.k8s.api
 serverless.membership.k8s.ca_file

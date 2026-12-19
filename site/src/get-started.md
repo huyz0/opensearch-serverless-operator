@@ -5,13 +5,22 @@ This page installs the operator into the `oss-system` namespace and runs a small
 ## What you need
 
 - A Kubernetes cluster whose nodes carry `topology.kubernetes.io/zone` labels. The zone names you use in the instance must match them exactly.
-- An `oss-node` image built from [`runtime/Dockerfile.rust`](reference/node-image.md), with the `oss-rust-drain` helper inside it.
-- An operator image built from the repository's `Dockerfile` (`cmd/oss-operator`).
+- The images. Each [release](https://github.com/huyz0/opensearch-serverless-operator/releases) publishes both to `ghcr.io`, tested together on kind: the operator, and an `oss-node` built with every feature and the `oss-rust-drain` helper. To build your own instead, use the repository's `Dockerfile` and [`runtime/Dockerfile.rust`](reference/node-image.md).
 - An existing S3-compatible bucket and an access key for it. The node addresses the bucket by path, so any store that serves path-style requests works.
 
 Both images are referenced by SHA-256 digest; the API refuses a tag.
 
 ## 1. Install the CRD and the operator
+
+From a release, in one step. Its `install.yaml` carries the CRD and the operator with its image digest set:
+
+```bash
+kubectl apply -f https://github.com/huyz0/opensearch-serverless-operator/releases/download/<version>/install.yaml
+```
+
+Its notes list the `oss-node` digest for `spec.image`, and its `instance.example.yaml` is the instance below with that digest filled in.
+
+With images of your own, from a checkout:
 
 ```bash
 kubectl apply -f config/generated-v1alpha2/
