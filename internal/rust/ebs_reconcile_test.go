@@ -7,6 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -136,5 +137,49 @@ func TestEBSAsksAgainBeforeRemovingADrainedNode(t *testing.T) {
 	}
 	if err := get(t, r, claim); err != nil || claim.Annotations[AnnotationReleased] != releasedDrained {
 		t.Fatalf("disk not released: %v %v", err, claim.Annotations)
+	}
+}
+
+// A claim a previous pass deleted but did not let go of is let go when its
+// slot is started again, rather than waited for forever.
+func TestEBSStartingASlotFinishesAHalfDeletedClaim(t *testing.T) {
+	ctx := context.Background()
+	i := ebsInstance()
+	claim := boundClaim(i, "search", "b", 1, "pv-4")
+	claim.Annotations = map[string]string{AnnotationReleased: releasedLost}
+	deleted := metav1.Now()
+	claim.DeletionTimestamp = &deleted
+	r, _ := claimReconciler(t, nil, i, claim.DeepCopy())
+	_, err := r.ensureLocalCopies(ctx, i, localCopiesClaim(i, "search", "b", 1))
+	var leaving errClaimLeaving
+	if !errors.As(err, &leaving) {
+		t.Fatalf("got %v, want the slot to wait", err)
+	}
+	if err := get(t, r, claim); !apierrors.IsNotFound(err) {
+		t.Fatalf("claim still held: %v %v", err, claim.Finalizers)
+	}
+}
+
+// A slot started again on a claim whose volume is gone, however its last
+// Pod went, gets a new disk instead of the lost one.
+func TestEBSStartingASlotNeverMountsALostDisk(t *testing.T) {
+	ctx := context.Background()
+	i := ebsInstance()
+	claim := boundClaim(i, "search", "b", 1, "pv-gone")
+	r, _ := claimReconciler(t, nil, i, claim.DeepCopy())
+	_, err := r.ensureLocalCopies(ctx, i, localCopiesClaim(i, "search", "b", 1))
+	var leaving errClaimLeaving
+	if !errors.As(err, &leaving) {
+		t.Fatalf("got %v, want the slot to wait for a new disk", err)
+	}
+	if err := get(t, r, claim); !apierrors.IsNotFound(err) {
+		t.Fatalf("lost claim kept: %v %v", err, claim.Annotations)
+	}
+	// With replaceLost off it is left to the operator.
+	off := false
+	i.Spec.Storage.LocalCopies.ReplaceLost = &off
+	r, _ = claimReconciler(t, nil, i, boundClaim(i, "search", "b", 1, "pv-gone"))
+	if _, err := r.ensureLocalCopies(ctx, i, localCopiesClaim(i, "search", "b", 1)); err != nil {
+		t.Fatalf("replaceLost off: %v", err)
 	}
 }

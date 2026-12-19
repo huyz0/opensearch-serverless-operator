@@ -127,11 +127,29 @@ func (r *Reconciler) ensureLocalCopies(ctx context.Context, instance *v1alpha2.O
 		return nil, err
 	}
 	if have.DeletionTimestamp != nil && isLocalCopies(&have) && have.Labels[LabelInstance] == instance.Name {
-		// Released and on its way out: the slot waits for a new disk.
+		// Released and on its way out: finish letting it go, then the slot
+		// waits for a new disk.
+		if err := r.deleteClaim(ctx, instance, have.Name); err != nil {
+			return nil, err
+		}
 		return nil, errClaimLeaving{want.Name}
 	}
 	if !ourLocalCopies(instance, &have) {
 		return nil, fmt.Errorf("PersistentVolumeClaim %s exists and is not a local-copy disk of instance %s", want.Name, instance.Name)
+	}
+	if have.Annotations[AnnotationReleased] != releasedLost && instance.Spec.ReplacesLost() {
+		// The slot has no Pod: a lost disk found now, however its last Pod
+		// went, is replaced rather than mounted again.
+		gone, err := r.claimLost(ctx, &have)
+		if err != nil {
+			return nil, err
+		}
+		if gone {
+			if err := r.markReleased(ctx, &have, releasedLost); err != nil {
+				return nil, err
+			}
+			r.event(instance, corev1.EventTypeWarning, "DiskLost", fmt.Sprintf("the disk of claim %s is lost; the slot starts on a new disk", have.Name))
+		}
 	}
 	if have.Annotations[AnnotationReleased] == releasedLost {
 		// A lost disk is replaced, never mounted again: delete it and wait.
@@ -181,12 +199,17 @@ func (r *Reconciler) releaseDisk(ctx context.Context, instance *v1alpha2.OpenSea
 	if !ourLocalCopies(instance, &claim) || claim.Annotations[AnnotationReleased] == why {
 		return nil
 	}
+	return r.markReleased(ctx, &claim, why)
+}
+
+// markReleased records on a claim why its disk may go.
+func (r *Reconciler) markReleased(ctx context.Context, claim *corev1.PersistentVolumeClaim, why string) error {
 	patch := client.MergeFrom(claim.DeepCopy())
 	if claim.Annotations == nil {
 		claim.Annotations = map[string]string{}
 	}
 	claim.Annotations[AnnotationReleased] = why
-	return r.Patch(ctx, &claim, patch)
+	return r.Patch(ctx, claim, patch)
 }
 
 // ebsAct carries out mode EBS's actions that are not a plain create or
@@ -416,18 +439,28 @@ func (r *Reconciler) deleteClaim(ctx context.Context, instance *v1alpha2.OpenSea
 			return client.IgnoreNotFound(err)
 		}
 	}
-	patch := client.MergeFromWithOptions(claim.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	var kept []string
-	for _, f := range claim.Finalizers {
-		if f != localCopiesFinalizer {
-			kept = append(kept, f)
+	// Other finalizers (volume protection) change beside ours: on a
+	// conflict, read again and retry.
+	for attempt := 0; ; attempt++ {
+		patch := client.MergeFromWithOptions(claim.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		var kept []string
+		for _, f := range claim.Finalizers {
+			if f != localCopiesFinalizer {
+				kept = append(kept, f)
+			}
+		}
+		claim.Finalizers = kept
+		err := r.Patch(ctx, &claim, patch)
+		if err == nil || apierrors.IsNotFound(err) {
+			return nil
+		}
+		if !apierrors.IsConflict(err) || attempt == 2 {
+			return err
+		}
+		if err := r.Direct.Get(ctx, client.ObjectKey{Namespace: instance.Namespace, Name: name}, &claim); err != nil {
+			return client.IgnoreNotFound(err)
 		}
 	}
-	claim.Finalizers = kept
-	if err := r.Patch(ctx, &claim, patch); err != nil && !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) {
-		return err
-	}
-	return nil
 }
 
 // annotatePod sets one annotation on a Pod.
@@ -450,12 +483,22 @@ const (
 )
 
 // storageCondition sets ConditionStorage from the persisted mode, and
-// ConditionEvacuation to idle until an evacuation this pass says more.
-func (r *Reconciler) storageCondition(instance *v1alpha2.OpenSearchServerless) {
+// ConditionEvacuation to idle while no Pod is marked leaving.
+func (r *Reconciler) storageCondition(instance *v1alpha2.OpenSearchServerless, pods []*corev1.Pod) {
 	if !instance.Spec.EBS() {
 		return
 	}
-	r.setCondition(instance, ConditionEvacuation, metav1.ConditionFalse, "Idle", "no node is leaving")
+	leaving := false
+	for _, pod := range pods {
+		if pod.DeletionTimestamp == nil && pod.Annotations[AnnotationEvacuation] != "" {
+			leaving = true
+		}
+	}
+	if !leaving {
+		// While a node is marked leaving, the evacuation's last word stands
+		// on passes that do not ask it.
+		r.setCondition(instance, ConditionEvacuation, metav1.ConditionFalse, "Idle", "no node is leaving")
+	}
 	switch s := instance.Status.Storage; {
 	case s != nil && s.Enabled:
 		r.setCondition(instance, ConditionStorage, metav1.ConditionTrue, "Enabled", "every node keeps a local-copy disk; ebs indices may be created")

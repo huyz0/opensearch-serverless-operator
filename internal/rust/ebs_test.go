@@ -118,9 +118,20 @@ func TestEBSRestartsAnOutdatedPodThatIsNotReady(t *testing.T) {
 	i := ebsInstance()
 	broken := ebsPod(i, "search", "b", 0, "old", -1)
 	pods := replace(ebsFleet(i, "old"), broken.Name, broken)
-	// It serves nothing, so it is restarted at the new revision rather than
-	// waited for, which would hold the roll that fixes it.
+	// Unready for long, it serves nothing, so it is restarted at the new
+	// revision rather than waited for, which would hold the roll that fixes it.
 	expect(t, planEBS(i, nil, pods...), ActionDelete, reasonRollNotReady, broken.Name)
+	// Merely starting, it is waited for.
+	broken.CreationTimestamp = metav1.NewTime(now.Add(-time.Minute))
+	expect(t, planEBS(i, nil, pods...), ActionWait, "WaitingForPodToSettle", broken.Name)
+	// While another Pod starts, it waits too: one disruption at a time.
+	broken.CreationTimestamp = metav1.NewTime(now.Add(-time.Hour))
+	starting := justReady(ebsPod(i, "ingest", "a", 0, "new", 2))
+	pods = replace(pods, starting.Name, starting)
+	if got := planEBS(i, nil, pods...); got.Kind == ActionDelete {
+		t.Fatalf("restarted while another Pod starts: %+v", got)
+	}
+	pods = replace(pods, starting.Name, ebsPod(i, "ingest", "a", 0, "old", 2))
 	// At the new revision it is waited for.
 	broken.Labels[LabelRevision] = "new"
 	expect(t, planEBS(i, nil, pods...), ActionWait, "WaitingForPodToSettle", broken.Name)
@@ -225,10 +236,39 @@ func TestEBSReplacesLostDisksOneSlotAtATime(t *testing.T) {
 	if got.Kind != ActionCreate || got.Zone != "b" || got.Slot != 1 {
 		t.Fatalf("got %+v, want slot 1 of search b started", got)
 	}
-	// While its new Pod starts, the second lost disk waits.
-	pods = append(pods, ebsPod(i, "search", "b", 1, "new", -1))
+	// While its new Pod starts on its new disk, the second lost disk waits.
+	delete(lost, SlotClaimName(i, "search", "b", 1, v1alpha2.LocalCopiesVolumeName))
+	fresh := ebsPod(i, "search", "b", 1, "new", -1)
+	fresh.CreationTimestamp = metav1.NewTime(now.Add(-time.Minute))
+	pods = append(pods, fresh)
 	if got := planEBS(i, lost, pods...); got.Kind == ActionReplaceDisk {
 		t.Fatalf("replaced a second disk while the first slot starts: %+v", got)
+	}
+	// Once it is up, the second goes.
+	fresh.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(now.Add(-time.Hour))}}
+	expect(t, planEBS(i, lost, pods...), ActionReplaceDisk, "Lost", other.Name)
+}
+
+func TestEBSReplacesTwoDisksLostAtOnceInTurn(t *testing.T) {
+	i := ebsInstance()
+	a := ebsPod(i, "search", "b", 1, "new", -1)
+	b := ebsPod(i, "search", "c", 0, "new", -1)
+	a.CreationTimestamp = metav1.NewTime(now.Add(-time.Minute))
+	b.CreationTimestamp = metav1.NewTime(now.Add(-time.Minute))
+	pods := replace(replace(ebsFleet(i, "new"), a.Name, a), b.Name, b)
+	lost := map[string]bool{
+		SlotClaimName(i, "search", "b", 1, v1alpha2.LocalCopiesVolumeName): true,
+		SlotClaimName(i, "search", "c", 0, v1alpha2.LocalCopiesVolumeName): true,
+	}
+	// Neither unready Pod holds the other's replacement.
+	expect(t, planEBS(i, lost, pods...), ActionReplaceDisk, "Lost", a.Name)
+	// A Pod stuck unready for long does not hold it either; one starting does.
+	delete(lost, SlotClaimName(i, "search", "b", 1, v1alpha2.LocalCopiesVolumeName))
+	a.CreationTimestamp = metav1.NewTime(now.Add(-time.Hour))
+	expect(t, planEBS(i, lost, pods...), ActionReplaceDisk, "Lost", b.Name)
+	a.CreationTimestamp = metav1.NewTime(now.Add(-time.Minute))
+	if got := planEBS(i, lost, pods...); got.Kind == ActionReplaceDisk {
+		t.Fatalf("replaced while another Pod starts: %+v", got)
 	}
 }
 

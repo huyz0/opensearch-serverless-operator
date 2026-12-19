@@ -245,7 +245,7 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 			}
 		}
 	}
-	r.storageCondition(instance)
+	r.storageCondition(instance, pods)
 	if instance.Spec.EBS() {
 		handled, result, err := r.ebsAct(ctx, instance, pods, &action, admin)
 		if handled || err != nil {

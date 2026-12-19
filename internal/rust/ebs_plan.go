@@ -23,8 +23,8 @@ const (
 	reasonEvacuated   = "ScaleDownEvacuated"
 	reasonAbandoned   = "ScaleDownAbandoned"
 	reasonRollInPlace = "RolloutInPlace"
-	// reasonRollNotReady restarts an outdated Pod that is not Ready: it
-	// serves nothing, so neither the floor nor the health gate holds it.
+	// reasonRollNotReady restarts an outdated Pod unready past stuckAfter:
+	// it serves nothing, so neither the floor nor the health gate holds it.
 	reasonRollNotReady = "RolloutNotReady"
 )
 
@@ -39,8 +39,9 @@ const (
 //   - remove an abandoned Pod of a slot no longer wanted;
 //   - then, one disruption at a time across the whole instance: wait while a
 //     Pod is stopping; go on with the evacuation under way; replace a disk
-//     reported lost while every other Pod is settled; restart an outdated
-//     Pod that is not Ready, which serves nothing; wait while a Pod is not
+//     reported lost while no other Pod is starting; restart an outdated Pod
+//     unready past stuckAfter, which serves nothing, while no other Pod is
+//     starting; wait while a Pod is not
 //     yet settled; roll an outdated Pod in place (ingest first, lowest slot
 //     first), keeping each zone's floor; and evacuate, then remove, the
 //     highest slot no longer wanted.
@@ -127,7 +128,10 @@ func PlanEBS(instance *v1alpha2.OpenSearchServerless, groups []Group, revisions 
 	}
 	for _, g := range groups {
 		for _, pod := range g.live() {
-			if _, ready := readySince(pod); !ready && wanted(g, pod) && outdated(g, pod) {
+			if !wanted(g, pod) || !outdated(g, pod) || notReadyFor(pod, now) < stuckAfter {
+				continue
+			}
+			if othersQuiet(groups, now, func(p *corev1.Pod) bool { return p == pod }) {
 				return act(ActionDelete, g, pod, reasonRollNotReady)
 			}
 		}
@@ -178,28 +182,64 @@ func PlanEBS(instance *v1alpha2.OpenSearchServerless, groups []Group, revisions 
 	return Action{Kind: ActionNone}
 }
 
-// replaceLost picks a wanted slot whose disk is lost, while every other Pod
-// is settled, so disks are replaced one slot at a time and never while a
-// replaced slot's new Pod is still starting.
+// replaceLost picks a wanted slot whose disk is lost while no other Pod is
+// starting, so disks are replaced one slot at a time and never while a
+// replaced slot's new Pod starts. Pods of other lost slots, and Pods stuck
+// unready past stuckAfter, do not hold it: two disks lost at once are
+// replaced in turn.
 func replaceLost(instance *v1alpha2.OpenSearchServerless, groups []Group, now time.Time, lost map[string]bool, inSlot func(Group, int) *corev1.Pod) (Action, bool) {
 	if len(lost) == 0 {
 		return Action{}, false
 	}
+	lostPods := map[*corev1.Pod]bool{}
 	for _, g := range groups {
 		for s := 0; s < int(g.Spec.Replicas); s++ {
-			if !lost[SlotClaimName(instance, g.Role, g.Zone, s, v1alpha2.LocalCopiesVolumeName)] {
-				continue
+			if pod := inSlot(g, s); pod != nil && lost[SlotClaimName(instance, g.Role, g.Zone, s, v1alpha2.LocalCopiesVolumeName)] {
+				lostPods[pod] = true
 			}
-			pod := inSlot(g, s)
-			for _, other := range groups {
-				for _, p := range other.Pods {
-					if p != pod && (p.DeletionTimestamp != nil || !other.settled(p, now)) {
-						return Action{}, false
-					}
-				}
+		}
+	}
+	if !othersQuiet(groups, now, func(p *corev1.Pod) bool { return lostPods[p] }) {
+		return Action{}, false
+	}
+	for _, g := range groups {
+		for s := 0; s < int(g.Spec.Replicas); s++ {
+			if lost[SlotClaimName(instance, g.Role, g.Zone, s, v1alpha2.LocalCopiesVolumeName)] {
+				return Action{Kind: ActionReplaceDisk, Role: g.Role, Zone: g.Zone, Pod: inSlot(g, s), Slot: s, Reason: "Lost"}, true
 			}
-			return Action{Kind: ActionReplaceDisk, Role: g.Role, Zone: g.Zone, Pod: pod, Slot: s, Reason: "Lost"}, true
 		}
 	}
 	return Action{}, false
+}
+
+// stuckAfter is how long a Pod may stay unready before it counts as stuck
+// rather than starting: a stuck Pod no longer holds the restart of another
+// unready Pod or a disk replacement, and an outdated one is restarted.
+const stuckAfter = 10 * time.Minute
+
+// notReadyFor is how long a Pod has not been Ready: 0 while Ready, else
+// since its Ready condition turned, or since it was made.
+func notReadyFor(pod *corev1.Pod, now time.Time) time.Duration {
+	if _, ok := readySince(pod); ok {
+		return 0
+	}
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodReady {
+			return now.Sub(c.LastTransitionTime.Time)
+		}
+	}
+	return now.Sub(pod.CreationTimestamp.Time)
+}
+
+// othersQuiet is whether no live Pod but those skip names is starting: not yet
+// settled, and not stuck unready past stuckAfter.
+func othersQuiet(groups []Group, now time.Time, skip func(*corev1.Pod) bool) bool {
+	for _, g := range groups {
+		for _, pod := range g.live() {
+			if !skip(pod) && !g.settled(pod, now) && notReadyFor(pod, now) < stuckAfter {
+				return false
+			}
+		}
+	}
+	return true
 }

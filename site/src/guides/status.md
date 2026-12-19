@@ -38,7 +38,7 @@ The reason is the action and its cause (a wait names only its cause), and the me
 | `DeleteScaleDownEvacuated`, `DeleteScaleDownAbandoned` | storage mode EBS: removing a leaving node that evacuated, or that was annotated `abandon` |
 | `ReplaceDiskLost` | storage mode EBS: a slot's disk is lost; its Pod and claim go, and it starts on a new disk |
 | `WaitingForHealth` | storage mode EBS: the cluster is not green, so no node is taken away |
-| `DeleteRolloutNotReady` | storage mode EBS: restarting an outdated Pod that is not Ready, which serves nothing, so a fixed spec can replace a broken one |
+| `DeleteRolloutNotReady` | storage mode EBS: restarting an outdated Pod unready for 10 minutes, which serves nothing, so a fixed spec can replace a broken one |
 | `WaitingForSchedule` | storage mode EBS: a Pod cannot be scheduled, as in a lost zone |
 
 ## When a Pod cannot start
