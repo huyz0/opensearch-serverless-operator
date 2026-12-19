@@ -408,6 +408,10 @@ type ZoneStatus struct {
 
 // PoolStatus counts one pool's Pods.
 type PoolStatus struct {
+	// Revision is the pool's revision: the hash of everything fixed when
+	// one of its Pods starts. Pods labelled with another are rolled.
+	// +optional
+	Revision string `json:"revision,omitempty"`
 	// Summary is Ready/Desired, as kubectl get shows it.
 	// +optional
 	Summary string `json:"summary,omitempty"`
@@ -457,9 +461,8 @@ type ClusterSettingsStatus struct {
 type OpenSearchServerlessStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// Revision is the hash of everything fixed when a Pod starts: the image,
-	// each pool's rendered file, resources and placement, and the pinned
-	// Secret UIDs. Pods labelled with another revision are rolled.
+	// Revision is one hash of the pools' revisions, so it changes when any
+	// pool's does. Each pool's own is in ingest.revision and search.revision.
 	// +optional
 	Revision string `json:"revision,omitempty"`
 	// CredentialsUID is the UID of the S3 credentials Secret the current

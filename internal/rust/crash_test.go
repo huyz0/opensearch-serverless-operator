@@ -50,7 +50,7 @@ func TestCrashingReportsTheNodesRefusal(t *testing.T) {
 		{fresh(), ""},
 	}
 	for n, c := range cases {
-		if got := crashing(Groups(i, []*corev1.Pod{c.pod}), "new"); got != c.want {
+		if got := crashing(Groups(i, []*corev1.Pod{c.pod}), Revisions{"ingest": "new", "search": "new"}); got != c.want {
 			t.Errorf("case %d: got %q, want %q", n, got, c.want)
 		}
 	}
@@ -89,7 +89,7 @@ func TestCrashingReportsWhyAPodCannotStart(t *testing.T) {
 		{waiting(fresh(), false, "CreateContainerError", strings.Repeat("y", 400)), "Pod a cannot start: CreateContainerError: " + strings.Repeat("y", crashMessageBytes) + "..."},
 	}
 	for n, c := range cases {
-		if got := crashing(Groups(i, []*corev1.Pod{c.pod}), "new"); got != c.want {
+		if got := crashing(Groups(i, []*corev1.Pod{c.pod}), Revisions{"ingest": "new", "search": "new"}); got != c.want {
 			t.Errorf("case %d: got %q, want %q", n, got, c.want)
 		}
 	}

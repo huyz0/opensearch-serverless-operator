@@ -362,8 +362,8 @@ func (s *suite) rollAndWait(name string, counts func(corev1.Pod) bool) {
 func (s *suite) waitRolled(name, before string, counts func(corev1.Pod) bool) {
 	start := time.Now()
 	s.eventually(name+": rollout completes", rollout, func() bool {
-		revision := s.instance().Status.Revision
-		if revision == before {
+		got := s.instance()
+		if got.Status.Revision == before {
 			return false
 		}
 		n := 0
@@ -372,7 +372,7 @@ func (s *suite) waitRolled(name, before string, counts func(corev1.Pod) bool) {
 				if !counts(p) {
 					continue
 				}
-				if p.Labels["serverless.opensearch.org/revision"] != revision || !ready(p) {
+				if p.Labels["serverless.opensearch.org/revision"] != got.Status.PoolStatus(role).Revision || !ready(p) {
 					return false
 				}
 				n++
@@ -390,12 +390,12 @@ func operatorKilledMidRollout(s *suite, name string) {
 	before := s.instance().Status.Revision
 	s.bumpNodeSetting()
 	s.eventually(name+": a surge Pod exists", recoverPod, func() bool {
-		revision := s.instance().Status.Revision
-		if revision == before {
+		got := s.instance()
+		if got.Status.Revision == before {
 			return false
 		}
 		for _, p := range s.pods(v1alpha2.RoleIngest, "") {
-			if p.Labels["serverless.opensearch.org/revision"] == revision {
+			if p.Labels["serverless.opensearch.org/revision"] == got.Status.Ingest.Revision {
 				return true
 			}
 		}

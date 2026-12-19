@@ -54,7 +54,7 @@ func deleting(p *corev1.Pod) *corev1.Pod {
 }
 
 func plan(instance *v1alpha2.OpenSearchServerless, pods ...*corev1.Pod) Action {
-	return Plan(Groups(instance, pods), "new", now)
+	return Plan(Groups(instance, pods), Revisions{v1alpha2.RoleIngest: "new", v1alpha2.RoleSearch: "new"}, now)
 }
 
 func expect(t *testing.T, got Action, kind ActionKind, reason, victim string) {
@@ -313,5 +313,23 @@ func TestPlanDrainsOneWriterAtATimeAcrossZones(t *testing.T) {
 	expect(t, got, ActionWait, "WaitingForDrain", "")
 	if got.Zone != "b" {
 		t.Fatalf("scale-down waited on %s", got.Zone)
+	}
+}
+
+func TestPlanRollsOnlyThePoolWhoseRevisionChanged(t *testing.T) {
+	i := planInstance(map[string]map[string]v1alpha2.Zone{"ingest": {"a": {Replicas: 1, MinServing: 1}}, "search": {"a": {Replicas: 1, MinServing: 1}}})
+	writer, reader := pod("i1", "ingest", "a", "ing1", 1, 2), pod("s1", "search", "a", "sea1", 1, 2)
+	// A search-only change rolls the readers and leaves the writers alone.
+	got := Plan(Groups(i, []*corev1.Pod{writer, reader}), Revisions{"ingest": "ing1", "search": "sea2"}, now)
+	expect(t, got, ActionCreate, "RolloutSurge", "")
+	if got.Role != "search" {
+		t.Fatalf("a search-only change rolled %s", got.Role)
+	}
+	expect(t, Plan(Groups(i, []*corev1.Pod{writer, pod("s2", "search", "a", "sea2", 50, 51)}), Revisions{"ingest": "ing1", "search": "sea2"}, now),
+		ActionNone, "", "")
+	// When both change, as an image change does, writers still go first.
+	got = Plan(Groups(i, []*corev1.Pod{writer, reader}), Revisions{"ingest": "ing2", "search": "sea2"}, now)
+	if got.Role != "ingest" {
+		t.Fatalf("rolled %s first", got.Role)
 	}
 }

@@ -286,43 +286,70 @@ func NodeConfig(instance *v1alpha2.OpenSearchServerless, role string) string {
 // podTemplateVersion is raised when NodePod changes for every instance.
 const podTemplateVersion = "v2"
 
-// Revision hashes everything that is fixed when a Pod starts: the image, each
-// pool's rendered file and Pod template inputs, and the pinned Secret UIDs.
-// Cluster settings and replica counts are not part of it. The leading
-// template version changes when NodePod changes what every Pod gets, such as
-// a new probe, so running Pods roll onto it.
-func Revision(instance *v1alpha2.OpenSearchServerless, pinnedUIDs string) string {
-	h := sha256.New()
-	write := func(parts ...string) {
-		for _, p := range parts {
-			h.Write([]byte(p))
-			h.Write([]byte{0})
-		}
+// Revisions maps each role to its pool's revision.
+type Revisions map[string]string
+
+// PoolRevisions hashes, per pool, everything that is fixed when a Pod
+// starts: the inputs every pool shares (the image, the pinned Secret UIDs,
+// membership, secret settings, files, TLS, security and plugins) and the
+// pool's own rendered file and Pod template inputs. A change to one pool
+// alone rolls only that pool; a shared change rolls both. Cluster settings
+// and replica counts are not part of it. The leading template version
+// changes when NodePod changes what every Pod gets, such as a new probe, so
+// running Pods roll onto it.
+func PoolRevisions(instance *v1alpha2.OpenSearchServerless, pinnedUIDs string) Revisions {
+	shared := sharedRevisionInputs(instance, pinnedUIDs)
+	revisions := Revisions{}
+	for _, role := range instance.Spec.Roles() {
+		pool := instance.Spec.Pool(role)
+		revisions[role] = hashOf(shared, "pool", role, NodeConfig(instance, role), jsonOf(pool.Resources), jsonOf(pool.NodeSelector), jsonOf(pool.Tolerations))
 	}
+	return revisions
+}
+
+// Combined is one hash of every pool's revision, for status.revision: it
+// changes whenever any pool's does.
+func (r Revisions) Combined() string {
+	var parts []string
+	for _, role := range sortedKeys(r) {
+		parts = append(parts, role, r[role])
+	}
+	return hashOf(parts...)
+}
+
+// sharedRevisionInputs are the revision inputs every pool has in common.
+func sharedRevisionInputs(instance *v1alpha2.OpenSearchServerless, pinnedUIDs string) string {
 	spec := &instance.Spec
-	write(podTemplateVersion, spec.Image, pinnedUIDs, spec.Membership)
+	parts := []string{podTemplateVersion, spec.Image, pinnedUIDs, spec.Membership}
 	if spec.Membership == v1alpha2.MembershipKubernetes && instance.Status.Membership == spec.Membership {
-		write("membership-persisted")
-	}
-	for _, role := range spec.Roles() {
-		pool := spec.Pool(role)
-		write("pool", role, NodeConfig(instance, role), jsonOf(pool.Resources), jsonOf(pool.NodeSelector), jsonOf(pool.Tolerations))
+		parts = append(parts, "membership-persisted")
 	}
 	for i, key := range sortedKeys(spec.SecretSettings) {
 		ref := spec.SecretSettings[key]
-		write("secret", strconv.Itoa(i), key, ref.SecretRef.Name, ref.Key)
+		parts = append(parts, "secret", strconv.Itoa(i), key, ref.SecretRef.Name, ref.Key)
 	}
 	for _, f := range spec.Files {
-		write("file", f.Name, refName(f.SecretRef), refName(f.ConfigMapRef))
+		parts = append(parts, "file", f.Name, refName(f.SecretRef), refName(f.ConfigMapRef))
 	}
 	if spec.Edge != nil && spec.Edge.TLS != nil {
-		write("tls", spec.Edge.TLS.SecretRef.Name, refName(spec.Edge.TLS.ClientCASecretRef))
+		parts = append(parts, "tls", spec.Edge.TLS.SecretRef.Name, refName(spec.Edge.TLS.ClientCASecretRef))
 	}
 	if spec.Security != nil {
-		write("security", spec.Security.AdminSecretRef.Name)
+		parts = append(parts, "security", spec.Security.AdminSecretRef.Name)
 	}
 	for _, p := range spec.Plugins {
-		write("plugin", p.Name, p.Image)
+		parts = append(parts, "plugin", p.Name, p.Image)
+	}
+	return hashOf(parts...)
+}
+
+// hashOf is the first 16 hex digits of the SHA-256 of the parts, each
+// followed by a zero byte so that no two lists of parts collide.
+func hashOf(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		h.Write([]byte(p))
+		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }

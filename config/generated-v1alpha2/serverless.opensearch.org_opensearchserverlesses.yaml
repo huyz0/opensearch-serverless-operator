@@ -987,6 +987,11 @@ spec:
                     description: Ready counts live Pods that are Ready.
                     format: int32
                     type: integer
+                  revision:
+                    description: |-
+                      Revision is the pool's revision: the hash of everything fixed when
+                      one of its Pods starts. Pods labelled with another are rolled.
+                    type: string
                   summary:
                     description: Summary is Ready/Desired, as kubectl get shows it.
                     type: string
@@ -1043,9 +1048,8 @@ spec:
                 type: integer
               revision:
                 description: |-
-                  Revision is the hash of everything fixed when a Pod starts: the image,
-                  each pool's rendered file, resources and placement, and the pinned
-                  Secret UIDs. Pods labelled with another revision are rolled.
+                  Revision is one hash of the pools' revisions, so it changes when any
+                  pool's does. Each pool's own is in ingest.revision and search.revision.
                 type: string
               search:
                 description: Search counts the search pool's Pods.
@@ -1058,6 +1062,11 @@ spec:
                     description: Ready counts live Pods that are Ready.
                     format: int32
                     type: integer
+                  revision:
+                    description: |-
+                      Revision is the pool's revision: the hash of everything fixed when
+                      one of its Pods starts. Pods labelled with another are rolled.
+                    type: string
                   summary:
                     description: Summary is Ready/Desired, as kubectl get shows it.
                     type: string

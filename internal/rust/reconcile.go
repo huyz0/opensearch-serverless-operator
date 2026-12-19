@@ -3,6 +3,7 @@ package rust
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -123,11 +124,11 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	instance.Status.CredentialsUID = credentials
-	revision := Revision(instance, pins(credentials, admin))
-	instance.Status.Revision = revision
+	revisions := PoolRevisions(instance, pins(credentials, admin))
+	instance.Status.Revision = revisions.Combined()
 
 	for _, role := range instance.Spec.Roles() {
-		if err := r.ensureConfigMap(ctx, ConfigMap(instance, role, revision)); err != nil {
+		if err := r.ensureConfigMap(ctx, ConfigMap(instance, role, revisions[role])); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -159,13 +160,13 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 	}
 	now := r.Now()
 	groups := Groups(instance, pods)
-	action := Plan(groups, revision, now)
+	action := Plan(groups, revisions, now)
 	if action.Kind == ActionCreate || action.Kind == ActionDelete {
 		if pods, err = r.listPods(ctx, r.Direct, instance); err != nil {
 			return ctrl.Result{}, err
 		}
 		groups = Groups(instance, pods)
-		action = Plan(groups, revision, now)
+		action = Plan(groups, revisions, now)
 	}
 	if action.Kind == ActionCreate && !readNow {
 		// A new Pod reads the pinned Secrets by name: unless this pass read
@@ -181,8 +182,8 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 			return ctrl.Result{Requeue: true}, nil
 		}
 	}
-	r.recordStatus(instance, groups, revision, action, now)
-	if err := r.collectConfigMaps(ctx, instance, revision, pods); err != nil {
+	r.recordStatus(instance, groups, revisions, action, now)
+	if err := r.collectConfigMaps(ctx, instance, revisions, pods); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -202,7 +203,7 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 	logger := log.FromContext(ctx)
 	switch action.Kind {
 	case ActionCreate:
-		pod := NodePod(instance, action.Role, action.Zone, revision)
+		pod := NodePod(instance, action.Role, action.Zone, revisions[action.Role])
 		if err := r.Create(ctx, pod); err != nil {
 			// A ServiceAccount the Pod needs may be gone: check it again on
 			// the next pass rather than after recheckEvery.
@@ -358,9 +359,9 @@ func (r *Reconciler) ensureConfigMap(ctx context.Context, want *corev1.ConfigMap
 	return nil
 }
 
-// collectConfigMaps removes the instance's ConfigMaps of earlier revisions
-// that no Pod mounts any more.
-func (r *Reconciler) collectConfigMaps(ctx context.Context, instance *v1alpha2.OpenSearchServerless, revision string, pods []*corev1.Pod) error {
+// collectConfigMaps removes the instance's ConfigMaps of a revision their
+// pool no longer has, once no Pod mounts them.
+func (r *Reconciler) collectConfigMaps(ctx context.Context, instance *v1alpha2.OpenSearchServerless, revisions Revisions, pods []*corev1.Pod) error {
 	used := map[string]bool{}
 	for _, pod := range pods {
 		for _, v := range pod.Spec.Volumes {
@@ -375,7 +376,7 @@ func (r *Reconciler) collectConfigMaps(ctx context.Context, instance *v1alpha2.O
 	}
 	for i := range list.Items {
 		cm := &list.Items[i]
-		if cm.Labels[LabelRevision] == revision || used[cm.Name] || !metav1.IsControlledBy(cm, instance) {
+		if cm.Labels[LabelRevision] == revisions[cm.Labels[LabelRole]] || used[cm.Name] || !metav1.IsControlledBy(cm, instance) {
 			continue
 		}
 		if err := r.Delete(ctx, cm); err != nil && !apierrors.IsNotFound(err) {
@@ -521,7 +522,7 @@ func equalPorts(a, b []corev1.ServicePort) bool {
 }
 
 // recordStatus counts Pods per pool and zone and sets the conditions.
-func (r *Reconciler) recordStatus(instance *v1alpha2.OpenSearchServerless, groups []Group, revision string, action Action, now time.Time) {
+func (r *Reconciler) recordStatus(instance *v1alpha2.OpenSearchServerless, groups []Group, revisions Revisions, action Action, now time.Time) {
 	pools := map[string]*v1alpha2.PoolStatus{}
 	complete, degraded := true, ""
 	for _, g := range groups {
@@ -530,7 +531,7 @@ func (r *Reconciler) recordStatus(instance *v1alpha2.OpenSearchServerless, group
 			if _, ok := readySince(pod); ok {
 				zs.Ready++
 			}
-			if pod.Labels[LabelRevision] == revision {
+			if pod.Labels[LabelRevision] == revisions[g.Role] {
 				zs.Updated++
 			}
 		}
@@ -545,7 +546,7 @@ func (r *Reconciler) recordStatus(instance *v1alpha2.OpenSearchServerless, group
 		}
 		p := pools[g.Role]
 		if p == nil {
-			p = &v1alpha2.PoolStatus{}
+			p = &v1alpha2.PoolStatus{Revision: revisions[g.Role]}
 			pools[g.Role] = p
 		}
 		p.Desired += zs.Desired
@@ -564,7 +565,7 @@ func (r *Reconciler) recordStatus(instance *v1alpha2.OpenSearchServerless, group
 		r.setCondition(instance, ConditionDegraded, metav1.ConditionFalse, "AtOrAboveFloor", "every role and zone has at least minServing ready Pods")
 	}
 	if action.Kind == ActionNone && complete {
-		r.setCondition(instance, ConditionProgressing, metav1.ConditionFalse, "Complete", "every Pod runs revision "+revision)
+		r.setCondition(instance, ConditionProgressing, metav1.ConditionFalse, "Complete", "every Pod runs its pool's revision, "+revisionsText(revisions))
 		r.setReady(instance, metav1.ConditionTrue, "Ready", "every role and zone has its replicas ready at the current revision")
 		return
 	}
@@ -576,12 +577,12 @@ func (r *Reconciler) recordStatus(instance *v1alpha2.OpenSearchServerless, group
 	}
 	message := fmt.Sprintf("%s %s in %s/%s", action.Kind, action.Reason, action.Role, action.Zone)
 	if action.Kind == ActionNone {
-		reason, message = "WaitingForPods", "every Pod exists; waiting for them to be ready at revision "+revision
+		reason, message = "WaitingForPods", "every Pod exists; waiting for them to be ready at "+revisionsText(revisions)
 	}
 	if action.Pod != nil {
 		message += " (Pod " + action.Pod.Name + ")"
 	}
-	if crash := crashing(groups, revision); crash != "" {
+	if crash := crashing(groups, revisions); crash != "" {
 		message += "; " + crash
 	}
 	r.setCondition(instance, ConditionProgressing, metav1.ConditionTrue, reason, message)
@@ -627,4 +628,15 @@ func (r *Reconciler) createOrRead(ctx context.Context, want, have client.Object)
 		return err
 	}
 	return r.Direct.Get(ctx, client.ObjectKeyFromObject(want), have)
+}
+
+// revisionsText names each pool's revision, ingest first.
+func revisionsText(revisions Revisions) string {
+	var parts []string
+	for _, role := range []string{v1alpha2.RoleIngest, v1alpha2.RoleSearch} {
+		if rev, ok := revisions[role]; ok {
+			parts = append(parts, role+" "+rev)
+		}
+	}
+	return strings.Join(parts, ", ")
 }

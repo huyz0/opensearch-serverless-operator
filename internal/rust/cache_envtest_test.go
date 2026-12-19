@@ -133,7 +133,7 @@ func TestReconcileRestoresTheLabelsTheCacheSelects(t *testing.T) {
 	if err := k.c.Update(ctx, &pdb); err != nil {
 		t.Fatal(err)
 	}
-	cmName := ConfigMapName(k.instance(), v1alpha2.RoleSearch, k.instance().Status.Revision)
+	cmName := ConfigMapName(k.instance(), v1alpha2.RoleSearch, k.instance().Status.PoolStatus(v1alpha2.RoleSearch).Revision)
 	var cm corev1.ConfigMap
 	if err := k.c.Get(ctx, client.ObjectKey{Namespace: "default", Name: cmName}, &cm); err != nil {
 		t.Fatal(err)
