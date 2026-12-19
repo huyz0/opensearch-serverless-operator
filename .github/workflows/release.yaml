@@ -93,11 +93,13 @@ jobs:
 
       - name: Build the images into the local registry
         run: |
-          docker build -t localhost:5001/oss-operator:release .
+          # One manifest per image, no attestation index, so the digest
+          # tested here is the digest published.
+          docker build --provenance=false -t localhost:5001/oss-operator:release .
           docker push localhost:5001/oss-operator:release
           mkdir -p runtime/staged-rust
           cp serverless/target/release/oss-node runtime/staged-rust/oss-node
-          docker build -f runtime/Dockerfile.rust --build-arg RUST_BASE="$RUST_BASE" \
+          docker build --provenance=false -f runtime/Dockerfile.rust --build-arg RUST_BASE="$RUST_BASE" \
             -t localhost:5001/oss-node:release .
           docker push localhost:5001/oss-node:release
           operator=$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5001/oss-operator:release)
@@ -116,6 +118,8 @@ jobs:
           for image in operator node; do
             if [ "$image" = operator ]; then from=$OPERATOR_IMAGE; else from=$NODE_IMAGE; fi
             crane pull --format=oci "$from" "$RUNNER_TEMP/images/$image"
+            held=$(jq -r '.manifests[0].digest' "$RUNNER_TEMP/images/$image/index.json")
+            [ "$held" = "${from#*@}" ] || { echo "$image layout holds $held, tested ${from#*@}"; exit 1; }
             echo "$image=${from#*@}" >> "$GITHUB_OUTPUT"
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
