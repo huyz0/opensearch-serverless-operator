@@ -25,7 +25,7 @@ The edge reserves its buffers from that budget at start, and the node exits if t
 
 ## Page cache
 
-`pageCache.size` (default 1Gi, at least 1Mi) is the size of the node's disk page-cache tier. The tier lives in the Pod's `data` `emptyDir`, whose `sizeLimit` is that size plus 1Gi, plus 640Mi for each plugin. Put the pool on nodes with local disk to give the cache real room.
+`pageCache.size` (default 1Gi, at least 1Mi) is the size of the node's disk page-cache tier. By default the tier lives in the Pod's `data` `emptyDir`, whose `sizeLimit` is that size plus 1Gi, plus 640Mi for each plugin. Put the pool on nodes with local disk to give the cache real room, or give it a volume of its own with `pageCache.volume`: a local NVMe class, or a network disk per Pod slot that a replaced Pod reattaches warm. See [Keep page caches across restarts](cache-volumes.md).
 
 ## Placement
 

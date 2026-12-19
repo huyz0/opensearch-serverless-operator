@@ -25,6 +25,7 @@ func CacheOptions(namespace string) cache.Options {
 			&corev1.Service{}:               ours,
 			&policyv1.PodDisruptionBudget{}: ours,
 			&networkingv1.NetworkPolicy{}:   ours,
+			&corev1.PersistentVolumeClaim{}: ours,
 		},
 	}
 }

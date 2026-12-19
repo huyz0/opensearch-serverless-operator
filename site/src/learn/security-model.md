@@ -52,7 +52,7 @@ Probes run inside the Pod (exec) or, without `security`, come from the kubelet, 
 
 ## Data at rest
 
-The node sends no server-side encryption headers. Turn on the bucket's default encryption (SSE-S3 or SSE-KMS on AWS, or the store's equivalent); every object the node writes is then encrypted under it. The page cache on each Pod's `data` volume holds plaintext copies of recently read data and goes when the Pod goes; put the pools on nodes with encrypted local disks if that matters to you.
+The node sends no server-side encryption headers. Turn on the bucket's default encryption (SSE-S3 or SSE-KMS on AWS, or the store's equivalent); every object the node writes is then encrypted under it. The page cache on each Pod's `data` volume holds plaintext copies of recently read data and goes when the Pod goes; put the pools on nodes with encrypted local disks if that matters to you. A `Persistent` page cache outlives its Pods and keeps pages of deleted indices until they are evicted: use an encrypted StorageClass.
 
 ## The operator's own access
 

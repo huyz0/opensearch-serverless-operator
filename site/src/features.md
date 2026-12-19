@@ -12,7 +12,7 @@ Each row is one thing the operator manages, the field that turns it on, and the 
 | **HTTPS, h2c, gRPC and HTTP/3** | Extra listeners on their own ports, exposed on the pool Services, with optional client certificates. [Listeners](guides/edge.md) | `edge` | yes |
 | **Kubernetes membership** | Nodes discover each other through EndpointSlices of a headless Service. [Kubernetes membership](guides/membership.md) | `membership: kubernetes` | once, after the first boot |
 | **Native plugins** | Libraries copied from digest-pinned images by init containers; the node checks each before loading. [Plugins](guides/plugins.md) | `plugins`, `pluginPolicy` | yes |
-| **Page cache tier** | A disk tier per Pod sized by `pageCache.size`, on the Pod's bounded data volume. [Resources and placement](guides/placement.md) | `pageCache` | yes |
+| **Page cache tier** | A disk tier per Pod sized by `pageCache.size`, on the Pod's bounded data volume, a local NVMe class, or a network disk per slot kept across restarts. [Keep page caches across restarts](guides/cache-volumes.md) | `pageCache` | yes |
 | **Status that says why** | Conditions name the step a rollout waits on and quote a crashing node's own refusal. [Status and conditions](guides/status.md) | none | no |
 | **Failure recovery** | Silent nodes restarted, lost nodes' Pods replaced after a minute, dead zones skipped while the rest roll. [Failure handling](guides/failures.md) | none | no |
 | **Data adoption** | A new instance runs on a deleted one's data by naming its prefix; it waits while another instance in the namespace, or a deleted one's stopping Pods, may still write there. [Protect the data](guides/data-safety.md#bring-a-deleted-instance-back) | `store.s3.prefix` | no |

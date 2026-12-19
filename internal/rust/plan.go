@@ -206,6 +206,24 @@ func (g Group) pick(pods []*corev1.Pod, now time.Time, newest bool) *corev1.Pod 
 	return best
 }
 
+// pickSurplus chooses which Pod a scale-down removes: one not serving
+// first, then the one in the highest slot, so the slots kept are the low
+// ones and the disks of the slots past the spare can go; without slots,
+// the newest.
+func (g Group) pickSurplus(pods []*corev1.Pod, now time.Time) *corev1.Pod {
+	var best *corev1.Pod
+	for i := len(pods) - 1; i >= 0; i-- {
+		pod := pods[i]
+		if !g.settled(pod, now) {
+			return pod
+		}
+		if best == nil || podSlot(pod) > podSlot(best) {
+			best = pod
+		}
+	}
+	return best
+}
+
 // Plan chooses the next change. In order: fill any group below its replica
 // count; then roll groups to their pool's revision by surging one new Pod,
 // waiting for it to settle and removing the oldest outdated Pod; then remove
@@ -294,7 +312,7 @@ func Plan(groups []Group, revisions Revisions, now time.Time) Action {
 		if g.draining(now) {
 			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Reason: "WaitingForDrain"}
 		}
-		victim := g.pick(live, now, true)
+		victim := g.pickSurplus(live, now)
 		if g.settledExcept(victim, now) < g.Spec.MinServing {
 			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Pod: victim, Reason: "WaitingForFloor"}
 		}

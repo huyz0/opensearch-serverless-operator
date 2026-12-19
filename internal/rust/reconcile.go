@@ -221,11 +221,21 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 			return ctrl.Result{}, err
 		}
 		settingsAfter = after
+		// Claims change on passes that change no Pod by the plan.
+		if err := r.releaseStranded(ctx, instance, pods, now); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.collectClaims(ctx, instance, pods); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	logger := log.FromContext(ctx)
 	switch action.Kind {
 	case ActionCreate:
-		pod := NodePod(instance, action.Role, action.Zone, revisions[action.Role])
+		pod, result, err := r.podToCreate(ctx, instance, groups, action, revisions[action.Role])
+		if pod == nil {
+			return result, err
+		}
 		if err := r.Create(ctx, pod); err != nil {
 			// A ServiceAccount the Pod needs may be gone: check it again on
 			// the next pass rather than after recheckEvery.

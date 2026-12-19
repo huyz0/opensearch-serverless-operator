@@ -34,6 +34,8 @@ The `Ready` message carries the restart count, the exit code and, when the node 
 
 The scheduler cannot place it. Check that some Kubernetes node carries exactly the zone's `topology.kubernetes.io/zone` value, matches the pool's `nodeSelector`, tolerates its taints, and has the CPU, memory and ephemeral storage (`pageCache.size` plus 1Gi) free. A zone with no schedulable node stands aside; the other zones still roll.
 
+With a `pageCache.volume` of `Ephemeral` or `Persistent`, also check the Pod's claim: `kubectl get pvc` and its events. A claim stays `Pending` when its class cannot provision `ReadWriteOncePod` or the zone has no capacity; a network disk still attached to a node that died is force-detached after about six minutes; a `Persistent` slot whose disk is bound to a node that is gone gets a new disk after two minutes ([Keep page caches across restarts](cache-volumes.md)).
+
 ## Writes or searches fail
 
 | Answer | Look at |

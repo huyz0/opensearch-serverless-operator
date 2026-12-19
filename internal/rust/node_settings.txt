@@ -1,5 +1,5 @@
 # Node-local setting keys of oss-node, copied from huyz0/opensearch-serverless
-# crates/node/src/boot/persisted/node_settings/names.tsv at d51703b7, the commit in runtime/NODE_REF.
+# crates/node/src/boot/persisted/node_settings/names.tsv at 671ce328, the commit in runtime/NODE_REF.
 # Refresh: cut -f2 of that file, sorted, without comment lines.
 cluster.name
 discovery.seed_hosts
@@ -46,6 +46,7 @@ serverless.node.notifications_ports
 serverless.node.page_cache_bytes
 serverless.node.page_cache_dir
 serverless.node.page_cache_eviction_chances
+serverless.node.page_cache_keep
 serverless.node.plugin_upstreams
 serverless.node.plugins
 serverless.node.plugins_dir

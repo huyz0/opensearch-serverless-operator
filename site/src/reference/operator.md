@@ -1,6 +1,6 @@
 # Operator flags and permissions
 
-The operator is one binary, `cmd/oss-operator`, run as a single-replica Deployment with leader election. It watches one namespace and needs no cluster-wide access beyond its CRD.
+The operator is one binary, `cmd/oss-operator`, run as a single-replica Deployment with leader election. It watches one namespace and needs no cluster-wide access beyond its CRD and an optional read of StorageClasses.
 
 ## Flags
 
@@ -34,10 +34,13 @@ A namespaced Role in [`config/rust/rbac.yaml`](https://github.com/huyz0/opensear
 | `roles` | get, create, update | the node's EndpointSlice access |
 | `rolebindings` | get, create, update, delete | the same; deleted and recreated if its `roleRef` changed |
 | `endpointslices` | get, list, watch | granted on to the node's Role |
+| `persistentvolumeclaims` | get, list, watch, create, patch, delete | the claims of a `Persistent` page cache: made per slot, grown, deleted when unheld and surplus |
 | `secrets` | get | the pinned Secrets, read directly |
 | `events` | create, patch | events |
 | `leases` | get, create, update | leader election |
 
-It never lists Secrets, and it caches Pods, ConfigMaps, Services, disruption budgets and NetworkPolicies only when they carry an instance's UID label.
+It never lists Secrets, and it caches Pods, ConfigMaps, Services, disruption budgets, NetworkPolicies and PersistentVolumeClaims only when they carry an instance's UID label.
+
+A ClusterRole and ClusterRoleBinding, `oss-operator-storageclasses-oss-system`, grant `get` and `list` on `storageclasses`, read directly before a Pod with a claimed page cache volume is made, to refuse a class that binds `Immediate` ([Keep page caches across restarts](../guides/cache-volumes.md)). They are optional: without them the check is skipped. Their names are cluster-wide, so an operator installed in another namespace renames both and sets the binding subject's namespace.
 
 Back to the [Reference](../reference.md).

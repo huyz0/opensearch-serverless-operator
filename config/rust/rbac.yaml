@@ -33,6 +33,12 @@ rules:
   - apiGroups: [policy]
     resources: [poddisruptionbudgets]
     verbs: [get, list, watch, create, update, delete]
+  # A Persistent page cache's claim per slot: created, grown, and deleted
+  # once no Pod holds it and its slot is gone (owner references remove the
+  # rest with the instance).
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, watch, create, patch, delete]
   # spec.networkPolicy: one policy per instance that asks for it.
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
@@ -76,3 +82,30 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: oss-operator
+---
+# Read before a Pod with a claimed page cache volume is made: the class must
+# bind WaitForFirstConsumer, or a disk may be made in another zone than its
+# Pod. Optional: without it the check is skipped. The names are cluster-wide:
+# an operator installed in another namespace renames both and the subject's
+# namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oss-operator-storageclasses-oss-system
+rules:
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oss-operator-storageclasses-oss-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oss-operator-storageclasses-oss-system
+subjects:
+  - kind: ServiceAccount
+    name: oss-operator
+    namespace: oss-system

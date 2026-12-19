@@ -279,16 +279,17 @@ spec:
                         'serverless.node.base', 'serverless.node.http_addr', 'serverless.node.transport_addr',
                         'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes',
                         'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes',
-                        'serverless.node.plugins', 'serverless.node.plugins_dir',
-                        'serverless.node.plugins_state_dir', 'serverless.node.security',
-                        'serverless.node.security_admin_user', 'serverless.node.security_admin_hash',
-                        'serverless.node.edge_tls_addr', 'serverless.node.edge_tls_cert',
-                        'serverless.node.edge_tls_key', 'serverless.node.edge_tls_client_ca',
-                        'serverless.node.edge_h2c_addr', 'serverless.node.edge_grpc_addr',
-                        'serverless.node.edge_h3_addr', 'serverless.node.s3_access_key',
-                        'serverless.node.s3_bucket', 'serverless.node.s3_endpoint',
-                        'serverless.node.s3_region', 'serverless.node.s3_secret_key'])
-                        && !k.startsWith('path.') && !k.startsWith('force.'))
+                        'serverless.node.page_cache_keep', 'serverless.node.plugins',
+                        'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir',
+                        'serverless.node.security', 'serverless.node.security_admin_user',
+                        'serverless.node.security_admin_hash', 'serverless.node.edge_tls_addr',
+                        'serverless.node.edge_tls_cert', 'serverless.node.edge_tls_key',
+                        'serverless.node.edge_tls_client_ca', 'serverless.node.edge_h2c_addr',
+                        'serverless.node.edge_grpc_addr', 'serverless.node.edge_h3_addr',
+                        'serverless.node.s3_access_key', 'serverless.node.s3_bucket',
+                        'serverless.node.s3_endpoint', 'serverless.node.s3_region',
+                        'serverless.node.s3_secret_key']) && !k.startsWith('path.')
+                        && !k.startsWith('force.'))
                     - message: 'serverless.* keys outside serverless.node. and index.*
                         keys are cluster or index settings: use clusterSettings'
                       rule: self.all(k, (!k.startsWith('serverless.') || k.startsWith('serverless.node.'))
@@ -303,15 +304,52 @@ spec:
                         anyOf:
                         - type: integer
                         - type: string
-                        description: Size is the tier's size and the sizeLimit of
-                          its emptyDir. Default 1Gi.
+                        description: |-
+                          Size is the tier's size: the sizeLimit of its emptyDir, or the size
+                          its volume is made a little larger than. Default 1Gi.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
+                      volume:
+                        description: Volume says where the tier lives. Default EmptyDir.
+                        properties:
+                          storageClassName:
+                            description: |-
+                              StorageClassName names the class of Ephemeral and Persistent volumes.
+                              Unset, the cluster's default class.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          type:
+                            default: EmptyDir
+                            description: Type is EmptyDir, Ephemeral or Persistent.
+                            enum:
+                            - EmptyDir
+                            - Ephemeral
+                            - Persistent
+                            type: string
+                        type: object
+                        x-kubernetes-validations:
+                        - message: storageClassName is for Ephemeral and Persistent
+                            volumes
+                          rule: self.type != 'EmptyDir' || !has(self.storageClassName)
                     type: object
                     x-kubernetes-validations:
                     - message: pageCache.size is at least 1Mi
                       rule: '!has(self.size) || quantity(string(self.size)).compareTo(quantity(''1Mi''))
                         >= 0'
+                    - message: 'a Persistent page cache can grow but not shrink: its
+                        disks cannot'
+                      rule: '!has(oldSelf.volume) || oldSelf.volume.type != ''Persistent''
+                        || !has(self.volume) || self.volume.type != ''Persistent''
+                        || (has(self.size) ? quantity(string(self.size)) : quantity(''1Gi'')).compareTo(has(oldSelf.size)
+                        ? quantity(string(oldSelf.size)) : quantity(''1Gi'')) >= 0'
+                    - message: a Persistent page cache keeps its storageClassName;
+                        switch to EmptyDir and back to change it
+                      rule: '!has(oldSelf.volume) || oldSelf.volume.type != ''Persistent''
+                        || !has(self.volume) || self.volume.type != ''Persistent''
+                        || (has(self.volume.storageClassName) == has(oldSelf.volume.storageClassName)
+                        && (!has(self.volume.storageClassName) || self.volume.storageClassName
+                        == oldSelf.volume.storageClassName))'
                   resources:
                     description: |-
                       Resources must request CPU and at least 768Mi of memory; limits alone
@@ -783,7 +821,8 @@ spec:
                     'serverless.node.http_addr', 'serverless.node.transport_addr',
                     'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes',
                     'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes',
-                    'serverless.node.plugins', 'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir',
+                    'serverless.node.page_cache_keep', 'serverless.node.plugins',
+                    'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir',
                     'serverless.node.security', 'serverless.node.security_admin_user',
                     'serverless.node.security_admin_hash', 'serverless.node.edge_tls_addr',
                     'serverless.node.edge_tls_cert', 'serverless.node.edge_tls_key',
@@ -875,16 +914,17 @@ spec:
                         'serverless.node.base', 'serverless.node.http_addr', 'serverless.node.transport_addr',
                         'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes',
                         'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes',
-                        'serverless.node.plugins', 'serverless.node.plugins_dir',
-                        'serverless.node.plugins_state_dir', 'serverless.node.security',
-                        'serverless.node.security_admin_user', 'serverless.node.security_admin_hash',
-                        'serverless.node.edge_tls_addr', 'serverless.node.edge_tls_cert',
-                        'serverless.node.edge_tls_key', 'serverless.node.edge_tls_client_ca',
-                        'serverless.node.edge_h2c_addr', 'serverless.node.edge_grpc_addr',
-                        'serverless.node.edge_h3_addr', 'serverless.node.s3_access_key',
-                        'serverless.node.s3_bucket', 'serverless.node.s3_endpoint',
-                        'serverless.node.s3_region', 'serverless.node.s3_secret_key'])
-                        && !k.startsWith('path.') && !k.startsWith('force.'))
+                        'serverless.node.page_cache_keep', 'serverless.node.plugins',
+                        'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir',
+                        'serverless.node.security', 'serverless.node.security_admin_user',
+                        'serverless.node.security_admin_hash', 'serverless.node.edge_tls_addr',
+                        'serverless.node.edge_tls_cert', 'serverless.node.edge_tls_key',
+                        'serverless.node.edge_tls_client_ca', 'serverless.node.edge_h2c_addr',
+                        'serverless.node.edge_grpc_addr', 'serverless.node.edge_h3_addr',
+                        'serverless.node.s3_access_key', 'serverless.node.s3_bucket',
+                        'serverless.node.s3_endpoint', 'serverless.node.s3_region',
+                        'serverless.node.s3_secret_key']) && !k.startsWith('path.')
+                        && !k.startsWith('force.'))
                     - message: 'serverless.* keys outside serverless.node. and index.*
                         keys are cluster or index settings: use clusterSettings'
                       rule: self.all(k, (!k.startsWith('serverless.') || k.startsWith('serverless.node.'))
@@ -899,15 +939,52 @@ spec:
                         anyOf:
                         - type: integer
                         - type: string
-                        description: Size is the tier's size and the sizeLimit of
-                          its emptyDir. Default 1Gi.
+                        description: |-
+                          Size is the tier's size: the sizeLimit of its emptyDir, or the size
+                          its volume is made a little larger than. Default 1Gi.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
+                      volume:
+                        description: Volume says where the tier lives. Default EmptyDir.
+                        properties:
+                          storageClassName:
+                            description: |-
+                              StorageClassName names the class of Ephemeral and Persistent volumes.
+                              Unset, the cluster's default class.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          type:
+                            default: EmptyDir
+                            description: Type is EmptyDir, Ephemeral or Persistent.
+                            enum:
+                            - EmptyDir
+                            - Ephemeral
+                            - Persistent
+                            type: string
+                        type: object
+                        x-kubernetes-validations:
+                        - message: storageClassName is for Ephemeral and Persistent
+                            volumes
+                          rule: self.type != 'EmptyDir' || !has(self.storageClassName)
                     type: object
                     x-kubernetes-validations:
                     - message: pageCache.size is at least 1Mi
                       rule: '!has(self.size) || quantity(string(self.size)).compareTo(quantity(''1Mi''))
                         >= 0'
+                    - message: 'a Persistent page cache can grow but not shrink: its
+                        disks cannot'
+                      rule: '!has(oldSelf.volume) || oldSelf.volume.type != ''Persistent''
+                        || !has(self.volume) || self.volume.type != ''Persistent''
+                        || (has(self.size) ? quantity(string(self.size)) : quantity(''1Gi'')).compareTo(has(oldSelf.size)
+                        ? quantity(string(oldSelf.size)) : quantity(''1Gi'')) >= 0'
+                    - message: a Persistent page cache keeps its storageClassName;
+                        switch to EmptyDir and back to change it
+                      rule: '!has(oldSelf.volume) || oldSelf.volume.type != ''Persistent''
+                        || !has(self.volume) || self.volume.type != ''Persistent''
+                        || (has(self.volume.storageClassName) == has(oldSelf.volume.storageClassName)
+                        && (!has(self.volume.storageClassName) || self.volume.storageClassName
+                        == oldSelf.volume.storageClassName))'
                   resources:
                     description: |-
                       Resources must request CPU and at least 768Mi of memory; limits alone
@@ -1095,7 +1172,8 @@ spec:
                     'serverless.node.http_addr', 'serverless.node.transport_addr',
                     'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes',
                     'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes',
-                    'serverless.node.plugins', 'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir',
+                    'serverless.node.page_cache_keep', 'serverless.node.plugins',
+                    'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir',
                     'serverless.node.security', 'serverless.node.security_admin_user',
                     'serverless.node.security_admin_hash', 'serverless.node.edge_tls_addr',
                     'serverless.node.edge_tls_cert', 'serverless.node.edge_tls_key',

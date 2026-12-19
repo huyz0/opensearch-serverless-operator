@@ -15,7 +15,8 @@ The terms this site and the node's logs use, in alphabetical order. Where a term
 | **Instance** | One `OpenSearchServerless` object: a whole cluster in stock terms |
 | **Lease** | A small object each node renews in the bucket, naming its address and roles. The set of live leases is the membership; a lapsed lease means a dead node |
 | **Node setting** | A setting read from the node's `opensearch.yml` at start. Set with `nodeSettings`; a change rolls the Pods |
-| **Page cache** | A per-Pod disk cache of segment bytes read from the bucket, sized by `pageCache.size`; lost with the Pod |
+| **Page cache** | A per-Pod disk cache of segment bytes read from the bucket, sized by `pageCache.size`; lost with the Pod unless `pageCache.volume` is `Persistent` |
+| **Slot** | With a `Persistent` page cache, a numbered place in a pool's zone whose Pod name, node id and claim stay the same across Pods |
 | **Pool** | The `ingest` or the `search` group of Pods, each with its own zones, resources and revision |
 | **Revision** | A hash of everything a pool's nodes read at start. When it changes, the pool's Pods are replaced one by one |
 | **Search pool** | The Pods that serve searches. They own nothing and receive the writers' pushes of recent writes. Unlike stock replicas they hold no copy of the data, only caches |

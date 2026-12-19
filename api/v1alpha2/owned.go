@@ -23,6 +23,7 @@ var OwnedSettingKeys = []string{
 	"serverless.node.memory_bytes",
 	"serverless.node.page_cache_dir",
 	"serverless.node.page_cache_bytes",
+	"serverless.node.page_cache_keep",
 	"serverless.node.plugins",
 	"serverless.node.plugins_dir",
 	"serverless.node.plugins_state_dir",

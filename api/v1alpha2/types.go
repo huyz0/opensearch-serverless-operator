@@ -264,19 +264,84 @@ type Zone struct {
 	MinServing int32 `json:"minServing,omitempty"`
 }
 
-// PageCache sizes the node's disk page-cache tier.
+// PageCache sizes the node's disk page-cache tier and says where it lives.
 // +kubebuilder:validation:XValidation:rule="!has(self.size) || quantity(string(self.size)).compareTo(quantity('1Mi')) >= 0",message="pageCache.size is at least 1Mi"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.volume) || oldSelf.volume.type != 'Persistent' || !has(self.volume) || self.volume.type != 'Persistent' || (has(self.size) ? quantity(string(self.size)) : quantity('1Gi')).compareTo(has(oldSelf.size) ? quantity(string(oldSelf.size)) : quantity('1Gi')) >= 0",message="a Persistent page cache can grow but not shrink: its disks cannot"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.volume) || oldSelf.volume.type != 'Persistent' || !has(self.volume) || self.volume.type != 'Persistent' || (has(self.volume.storageClassName) == has(oldSelf.volume.storageClassName) && (!has(self.volume.storageClassName) || self.volume.storageClassName == oldSelf.volume.storageClassName))",message="a Persistent page cache keeps its storageClassName; switch to EmptyDir and back to change it"
 type PageCache struct {
-	// Size is the tier's size and the sizeLimit of its emptyDir. Default 1Gi.
+	// Size is the tier's size: the sizeLimit of its emptyDir, or the size
+	// its volume is made a little larger than. Default 1Gi.
 	// +optional
 	Size *resource.Quantity `json:"size,omitempty"`
+	// Volume says where the tier lives. Default EmptyDir.
+	// +optional
+	Volume *PageCacheVolume `json:"volume,omitempty"`
+}
+
+// Page cache volume types.
+const (
+	PageCacheEmptyDir   = "EmptyDir"
+	PageCacheEphemeral  = "Ephemeral"
+	PageCachePersistent = "Persistent"
+)
+
+// PageCacheVolume is where a pool's page-cache tier lives.
+//
+// EmptyDir is the node's own ephemeral storage, local NVMe where the
+// Kubernetes node keeps its ephemeral storage on it; the tier is emptied
+// whenever a Pod starts. Ephemeral is a generic ephemeral volume from a
+// StorageClass, made with each Pod and deleted with it: a local NVMe
+// class (TopoLVM, OpenEBS LVM, a local static provisioner) or a network
+// disk that is not kept. Persistent gives each Pod slot of a role and zone
+// its own PersistentVolumeClaim, kept across restarts and rolls: the Pod
+// of a slot is named after it, so it comes back with the same node id and
+// the same shards, and the node keeps its tier across a clean stop
+// (serverless.node.page_cache_keep), so it starts warm. Ephemeral and
+// Persistent need a StorageClass whose volumeBindingMode is
+// WaitForFirstConsumer, so each disk is made in the zone its Pod runs in,
+// and Persistent needs a CSI driver with ReadWriteOncePod (Kubernetes 1.29
+// and later). Persistent is meant for network disks (EBS, Persistent Disk,
+// Hyperdisk): a local disk is lost with its node, and a slot whose Pod
+// cannot schedule on its disk's node for two minutes is given a new disk.
+// A slot's Pod is named <instance>-<role>-<8 hex>-<slot>; keep instance
+// names to 45 characters or fewer so it fits a 63-character host name.
+// +kubebuilder:validation:XValidation:rule="self.type != 'EmptyDir' || !has(self.storageClassName)",message="storageClassName is for Ephemeral and Persistent volumes"
+type PageCacheVolume struct {
+	// Type is EmptyDir, Ephemeral or Persistent.
+	// +optional
+	// +kubebuilder:validation:Enum=EmptyDir;Ephemeral;Persistent
+	// +kubebuilder:default=EmptyDir
+	Type string `json:"type,omitempty"`
+	// StorageClassName names the class of Ephemeral and Persistent volumes.
+	// Unset, the cluster's default class.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	StorageClassName *string `json:"storageClassName,omitempty"`
+}
+
+// VolumeType is the pool's page cache volume type, EmptyDir when unset.
+func (p *Pool) VolumeType() string {
+	if p == nil || p.PageCache == nil || p.PageCache.Volume == nil || p.PageCache.Volume.Type == "" {
+		return PageCacheEmptyDir
+	}
+	return p.PageCache.Volume.Type
+}
+
+// StorageClassName is the pool's page cache storage class, or nil for the
+// cluster's default.
+func (p *Pool) StorageClassName() *string {
+	if p == nil || p.PageCache == nil || p.PageCache.Volume == nil {
+		return nil
+	}
+	return p.PageCache.Volume.StorageClassName
 }
 
 // NodeSettings are opensearch.yml keys. Values are strings; a list is written
 // the way opensearch.yml's flat form takes it. A value may name a Pod
 // environment variable as ${VAR}, which includes the operator's own, such as
 // the S3 keys: whoever can edit the instance can already read those Secrets.
-// +kubebuilder:validation:XValidation:rule="self.all(k, !(k in ['node.name', 'cluster.name', 'node.attr.zone', 'network.host', 'http.host', 'http.port', 'transport.host', 'transport.port', 'serverless.node.roles', 'serverless.node.advertise_addr', 'serverless.node.base', 'serverless.node.http_addr', 'serverless.node.transport_addr', 'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes', 'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes', 'serverless.node.plugins', 'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir', 'serverless.node.security', 'serverless.node.security_admin_user', 'serverless.node.security_admin_hash', 'serverless.node.edge_tls_addr', 'serverless.node.edge_tls_cert', 'serverless.node.edge_tls_key', 'serverless.node.edge_tls_client_ca', 'serverless.node.edge_h2c_addr', 'serverless.node.edge_grpc_addr', 'serverless.node.edge_h3_addr', 'serverless.node.s3_access_key', 'serverless.node.s3_bucket', 'serverless.node.s3_endpoint', 'serverless.node.s3_region', 'serverless.node.s3_secret_key']) && !k.startsWith('path.') && !k.startsWith('force.'))",message="a key the operator sets itself cannot be overridden"
+// +kubebuilder:validation:XValidation:rule="self.all(k, !(k in ['node.name', 'cluster.name', 'node.attr.zone', 'network.host', 'http.host', 'http.port', 'transport.host', 'transport.port', 'serverless.node.roles', 'serverless.node.advertise_addr', 'serverless.node.base', 'serverless.node.http_addr', 'serverless.node.transport_addr', 'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes', 'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes', 'serverless.node.page_cache_keep', 'serverless.node.plugins', 'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir', 'serverless.node.security', 'serverless.node.security_admin_user', 'serverless.node.security_admin_hash', 'serverless.node.edge_tls_addr', 'serverless.node.edge_tls_cert', 'serverless.node.edge_tls_key', 'serverless.node.edge_tls_client_ca', 'serverless.node.edge_h2c_addr', 'serverless.node.edge_grpc_addr', 'serverless.node.edge_h3_addr', 'serverless.node.s3_access_key', 'serverless.node.s3_bucket', 'serverless.node.s3_endpoint', 'serverless.node.s3_region', 'serverless.node.s3_secret_key']) && !k.startsWith('path.') && !k.startsWith('force.'))",message="a key the operator sets itself cannot be overridden"
 // +kubebuilder:validation:XValidation:rule="self.all(k, (!k.startsWith('serverless.') || k.startsWith('serverless.node.')) && !k.startsWith('index.'))",message="serverless.* keys outside serverless.node. and index.* keys are cluster or index settings: use clusterSettings"
 // +kubebuilder:validation:XValidation:rule="self.all(k, size(k) <= 255 && k.matches('^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$'))",message="setting keys are dotted names of letters, digits, '_', '-' and '.'"
 // +kubebuilder:validation:MaxProperties=256
@@ -284,7 +349,7 @@ type NodeSettings map[string]string
 
 // SecretSettings are node settings whose values come from Secrets. They reach
 // the node as environment references, never in a spec or ConfigMap.
-// +kubebuilder:validation:XValidation:rule="self.all(k, !(k in ['node.name', 'cluster.name', 'node.attr.zone', 'network.host', 'http.host', 'http.port', 'transport.host', 'transport.port', 'serverless.node.roles', 'serverless.node.advertise_addr', 'serverless.node.base', 'serverless.node.http_addr', 'serverless.node.transport_addr', 'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes', 'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes', 'serverless.node.plugins', 'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir', 'serverless.node.security', 'serverless.node.security_admin_user', 'serverless.node.security_admin_hash', 'serverless.node.edge_tls_addr', 'serverless.node.edge_tls_cert', 'serverless.node.edge_tls_key', 'serverless.node.edge_tls_client_ca', 'serverless.node.edge_h2c_addr', 'serverless.node.edge_grpc_addr', 'serverless.node.edge_h3_addr', 'serverless.node.s3_access_key', 'serverless.node.s3_bucket', 'serverless.node.s3_endpoint', 'serverless.node.s3_region', 'serverless.node.s3_secret_key']) && !k.startsWith('path.') && !k.startsWith('force.'))",message="a key the operator sets itself cannot be overridden"
+// +kubebuilder:validation:XValidation:rule="self.all(k, !(k in ['node.name', 'cluster.name', 'node.attr.zone', 'network.host', 'http.host', 'http.port', 'transport.host', 'transport.port', 'serverless.node.roles', 'serverless.node.advertise_addr', 'serverless.node.base', 'serverless.node.http_addr', 'serverless.node.transport_addr', 'serverless.node.store', 'serverless.node.fs_root', 'serverless.node.memory_bytes', 'serverless.node.page_cache_dir', 'serverless.node.page_cache_bytes', 'serverless.node.page_cache_keep', 'serverless.node.plugins', 'serverless.node.plugins_dir', 'serverless.node.plugins_state_dir', 'serverless.node.security', 'serverless.node.security_admin_user', 'serverless.node.security_admin_hash', 'serverless.node.edge_tls_addr', 'serverless.node.edge_tls_cert', 'serverless.node.edge_tls_key', 'serverless.node.edge_tls_client_ca', 'serverless.node.edge_h2c_addr', 'serverless.node.edge_grpc_addr', 'serverless.node.edge_h3_addr', 'serverless.node.s3_access_key', 'serverless.node.s3_bucket', 'serverless.node.s3_endpoint', 'serverless.node.s3_region', 'serverless.node.s3_secret_key']) && !k.startsWith('path.') && !k.startsWith('force.'))",message="a key the operator sets itself cannot be overridden"
 // +kubebuilder:validation:XValidation:rule="self.all(k, (!k.startsWith('serverless.') || k.startsWith('serverless.node.')) && !k.startsWith('index.'))",message="serverless.* keys outside serverless.node. and index.* keys are cluster or index settings: use clusterSettings"
 // +kubebuilder:validation:XValidation:rule="self.all(k, size(k) <= 255 && k.matches('^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$'))",message="setting keys are dotted names of letters, digits, '_', '-' and '.'"
 // +kubebuilder:validation:MaxProperties=64
