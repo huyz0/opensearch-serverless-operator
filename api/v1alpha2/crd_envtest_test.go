@@ -88,7 +88,7 @@ func fullInstance(name string) *v1alpha2.OpenSearchServerless {
 		Metrics: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.0/8"}}},
 	}
 	i.Spec.Edge = &v1alpha2.Edge{
-		TLS: &v1alpha2.EdgeTLS{Port: 9443, SecretRef: v1alpha2.LocalReference{Name: "tls"}, ClientCASecretRef: &v1alpha2.LocalReference{Name: "ca"}, PlainHTTP: v1alpha2.PlainHTTPPodOnly},
+		TLS: &v1alpha2.EdgeTLS{Port: 9443, SecretRef: v1alpha2.LocalReference{Name: "tls"}, ClientCASecretRef: &v1alpha2.LocalReference{Name: "ca"}, PlainHTTP: v1alpha2.PlainHTTPExposed},
 		H2C: &v1alpha2.Listener{Port: 9201}, GRPC: &v1alpha2.Listener{Port: 9400}, H3: &v1alpha2.Listener{Port: 9443},
 	}
 	i.Spec.Files = []v1alpha2.FileMount{
@@ -140,7 +140,7 @@ func TestAPIServerKeepsBucketRegionAndMembership(t *testing.T) {
 	}
 }
 
-func TestAPIServerLetsThePrefixBeSetOnceAndNeverChanged(t *testing.T) {
+func TestAPIServerLetsThePrefixBeSetOrRemovedButNotChanged(t *testing.T) {
 	c := startAPIServer(t)
 	instance := validInstance("prefix")
 	if err := c.Create(context.Background(), instance); err != nil {
@@ -150,12 +150,19 @@ func TestAPIServerLetsThePrefixBeSetOnceAndNeverChanged(t *testing.T) {
 	if err := c.Update(context.Background(), instance); err != nil {
 		t.Fatalf("setting the prefix once refused: %v", err)
 	}
-	for _, change := range []string{"other/", ""} {
-		instance.Spec.Store.S3.Prefix = change
-		err := c.Update(context.Background(), instance)
-		if err == nil || !strings.Contains(err.Error(), "prefix cannot change once set") {
-			t.Fatalf("prefix changed to %q: %v", change, err)
-		}
+	instance.Spec.Store.S3.Prefix = "other/"
+	err := c.Update(context.Background(), instance)
+	if err == nil || !strings.Contains(err.Error(), "prefix cannot change from one value to another") {
+		t.Fatalf("prefix changed: %v", err)
+	}
+	// A wrong value can be taken back, then set again.
+	instance.Spec.Store.S3.Prefix = ""
+	if err := c.Update(context.Background(), instance); err != nil {
+		t.Fatalf("removing the prefix refused: %v", err)
+	}
+	instance.Spec.Store.S3.Prefix = "uid-in-use/"
+	if err := c.Update(context.Background(), instance); err != nil {
+		t.Fatalf("setting it again refused: %v", err)
 	}
 }
 
@@ -185,7 +192,11 @@ func TestAPIServerRefusesInvalidInstances(t *testing.T) {
 		"prefix without a trailing slash": {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Store.S3.Prefix = "old" }, "spec.store.s3.prefix"},
 		"prefix with a dot-dot segment":   {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Store.S3.Prefix = "a/../b/" }, "spec.store.s3.prefix"},
 		"prefix with a leading slash":     {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Store.S3.Prefix = "/a/" }, "spec.store.s3.prefix"},
-		"unknown plainHTTP":               {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Edge.TLS.PlainHTTP = "Off" }, "spec.edge.tls.plainHTTP"},
+		"PodOnly with h2c": {func(i *v1alpha2.OpenSearchServerless) {
+			i.Spec.Edge.TLS.PlainHTTP = v1alpha2.PlainHTTPPodOnly
+			i.Spec.Edge.H2C = &v1alpha2.Listener{Port: 9201}
+		}, "h2c cannot be set with it"},
+		"unknown plainHTTP": {func(i *v1alpha2.OpenSearchServerless) { i.Spec.Edge.TLS.PlainHTTP = "Off" }, "spec.edge.tls.plainHTTP"},
 		"operator-owned node setting": {func(i *v1alpha2.OpenSearchServerless) {
 			i.Spec.NodeSettings = v1alpha2.NodeSettings{"serverless.node.roles": "search"}
 		}, "cannot be overridden"},

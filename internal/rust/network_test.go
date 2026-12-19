@@ -22,11 +22,11 @@ func ports(rule networkingv1.NetworkPolicyIngressRule) []string {
 
 func TestNetworkPolicyIsKeptOnlyWhenAsked(t *testing.T) {
 	i := testInstance()
-	if NetworkPolicy(i, DefaultOperatorPodLabels) != nil {
+	if NetworkPolicy(i, DefaultOperatorPodLabels, "") != nil {
 		t.Fatal("a policy without networkPolicy")
 	}
 	i.Spec.NetworkPolicy = &v1alpha2.NetworkPolicy{}
-	p := NetworkPolicy(i, DefaultOperatorPodLabels)
+	p := NetworkPolicy(i, DefaultOperatorPodLabels, "")
 	if p.Spec.PodSelector.MatchLabels[LabelUID] != "uid-1" || len(p.Spec.PolicyTypes) != 1 || p.Spec.PolicyTypes[0] != networkingv1.PolicyTypeIngress {
 		t.Fatalf("selector or types: %+v", p.Spec)
 	}
@@ -51,7 +51,7 @@ func TestNetworkPolicyNarrowsClientsAndAddsMetrics(t *testing.T) {
 	metrics := []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"team": "obs"}}}}
 	i.Spec.NetworkPolicy = &v1alpha2.NetworkPolicy{Clients: clients, Metrics: metrics}
 	i.Spec.Edge = &v1alpha2.Edge{TLS: &v1alpha2.EdgeTLS{Port: 9443, PlainHTTP: v1alpha2.PlainHTTPPodOnly}, GRPC: &v1alpha2.Listener{Port: 9400}, H3: &v1alpha2.Listener{Port: 9443}}
-	rules := NetworkPolicy(i, map[string]string{"app": "op"}).Spec.Ingress
+	rules := NetworkPolicy(i, map[string]string{"app": "op"}, "ns").Spec.Ingress
 	if len(rules) != 4 {
 		t.Fatalf("rules: %+v", rules)
 	}
@@ -111,5 +111,48 @@ func TestSettingsURLUsesTheServiceOrRotatesOverReadyIngestPods(t *testing.T) {
 	}
 	if got := settingsURL(i, []*corev1.Pod{readyIngestPod("c", "")}, at); got != "" {
 		t.Fatalf("a Pod without an IP: %q", got)
+	}
+}
+
+func TestValidateRefusesPeersTheAPIServerWouldRefuseOnThePolicy(t *testing.T) {
+	ns := &metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}}
+	good := []networkingv1.NetworkPolicyPeer{
+		{NamespaceSelector: ns},
+		{NamespaceSelector: ns, PodSelector: ns},
+		{IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.0/8", Except: []string{"10.1.0.0/16"}}},
+		{IPBlock: &networkingv1.IPBlock{CIDR: "fd00::/8"}},
+	}
+	i := testInstance()
+	i.Spec.NetworkPolicy = &v1alpha2.NetworkPolicy{Clients: good, Metrics: good}
+	if err := Validate(i); err != nil {
+		t.Fatalf("valid peers: %v", err)
+	}
+	for name, bad := range map[string]networkingv1.NetworkPolicyPeer{
+		"empty":           {},
+		"both kinds":      {NamespaceSelector: ns, IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.0/8"}},
+		"bad cidr":        {IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.0"}},
+		"except outside":  {IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.0/8", Except: []string{"11.0.0.0/16"}}},
+		"except wider":    {IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.0/16", Except: []string{"10.0.0.0/8"}}},
+		"except family":   {IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.0/8", Except: []string{"fd00::/16"}}},
+		"except not cidr": {IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.0/8", Except: []string{"10.1.0.1"}}},
+	} {
+		i.Spec.NetworkPolicy = &v1alpha2.NetworkPolicy{Metrics: []networkingv1.NetworkPolicyPeer{bad}}
+		if err := Validate(i); err == nil || !strings.Contains(err.Error(), "networkPolicy.metrics[0]") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestNetworkPolicySelectsTheOperatorInItsOwnNamespace(t *testing.T) {
+	i := testInstance()
+	i.Spec.NetworkPolicy = &v1alpha2.NetworkPolicy{}
+	for _, same := range []string{"", "ns"} {
+		if op := NetworkPolicy(i, DefaultOperatorPodLabels, same).Spec.Ingress[1].From[0]; op.NamespaceSelector != nil {
+			t.Fatalf("namespace %q: %+v", same, op)
+		}
+	}
+	op := NetworkPolicy(i, DefaultOperatorPodLabels, "oss-system").Spec.Ingress[1].From[0]
+	if op.NamespaceSelector == nil || op.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "oss-system" || op.PodSelector == nil {
+		t.Fatalf("operator in another namespace: %+v", op)
 	}
 }

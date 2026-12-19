@@ -9,12 +9,12 @@ Every node of an instance stores under one prefix in the bucket: `spec.store.s3.
 ### Bring a deleted instance back
 
 1. Find the old prefix: from your records of `status.store.prefix`, or by looking in the bucket for a top-level `<uid>/` holding `cluster/`, `indices/` and `shards/`.
-2. Make sure nothing runs on it any more: no instance in any namespace or cluster. The operator refuses a second instance on the same bucket and prefix in its own namespace (`InvalidSpec`, naming the instance already there), but it cannot see other namespaces or clusters, and two fleets on one prefix would both write the same shards.
+2. Make sure nothing runs on it any more: no instance in any namespace or cluster. In its own namespace the operator holds the new instance back (`PrefixInUse`) while another instance runs on the same bucket and prefix, and while a deleted instance's Pods are still stopping. It cannot see other namespaces or clusters, and two fleets on one prefix would both write the same shards.
 3. Create the instance with the same bucket and `store.s3.prefix: <old-uid>/`. Its name can differ. The nodes open the old indices, cluster settings and security configuration, and replay acknowledged writes the old nodes had not published yet, once the old nodes' leases have lapsed (60 s by default).
 
 Checked against the node binary on a local file store (provisional): a node with another cluster name on the same prefix served the old documents and cluster settings, and a write acknowledged by a node killed before it published became searchable on the new one within about half a minute.
 
-`prefix` can be set once, at creation or later, and never changed or removed. On a running instance it can only be set to the prefix already in use, which pins it in the spec for GitOps; anything else is `InvalidSpec`.
+`prefix` can be set or removed, but not changed from one value to another in one step. On a running instance, setting it to the prefix already in use pins it in the spec for GitOps; any other value is `InvalidSpec`, and nothing changes until it is removed again.
 
 ### Guard against deletion anyway
 

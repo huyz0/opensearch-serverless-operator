@@ -57,6 +57,9 @@ type Reconciler struct {
 	// NetworkPolicy, so its settings PUT gets through; empty means
 	// DefaultOperatorPodLabels.
 	OperatorPodLabels map[string]string
+	// OperatorNamespace is the operator's own namespace; when an instance
+	// is in another, its NetworkPolicy selects the operator there.
+	OperatorNamespace string
 }
 
 // SetupWithManager registers the reconciler and the objects it owns.
@@ -129,9 +132,9 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		return ctrl.Result{}, err
 	}
 	if conflict != nil {
-		// The older instance may go away; look again later.
-		r.setStalled(instance, "InvalidSpec", conflict.Error())
-		return ctrl.Result{RequeueAfter: steadyRequeue}, nil
+		// The other instance or its Pods may go away; look again soon.
+		r.setStalled(instance, "PrefixInUse", conflict.Error())
+		return ctrl.Result{RequeueAfter: settingsRetry}, nil
 	}
 	instance.Status.Store = &v1alpha2.StoreStatus{Prefix: StorePrefix(instance)}
 	credentials, admin, readNow, err := r.pinnedSecrets(ctx, instance)

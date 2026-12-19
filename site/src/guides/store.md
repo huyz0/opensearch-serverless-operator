@@ -18,7 +18,7 @@ spec:
 | `region` | Used to sign requests. Cannot change once set. |
 | `endpoint` | The endpoint URL with no path. The node requires it, even for AWS. |
 | `credentialsSecretRef` | An immutable Secret with `access-key-id` and `secret-access-key`. |
-| `prefix` | Optional. The key prefix of the instance's data, ending in `/`. Unset, the instance's UID and `/`. Set once, never changed; used to [bring a deleted instance back](data-safety.md#bring-a-deleted-instance-back). |
+| `prefix` | Optional. The key prefix of the instance's data, ending in `/`. Unset, the instance's UID and `/`. Set or removed, never changed in one step; used to [bring a deleted instance back](data-safety.md#bring-a-deleted-instance-back). |
 
 The node's S3 client always addresses the bucket by path, so there is no switch for virtual-hosted addressing.
 

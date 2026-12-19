@@ -66,10 +66,12 @@ type SecretKeyReference struct {
 // S3Store is the instance's durable store: an existing bucket the platform
 // owns. Bucket and region cannot change once set: a changed one would point
 // the running instance at another store.
-// Prefix can be set once, at creation or later, and never changed or
-// removed: a changed one would point the running instance at other data.
+// Prefix can be set, or removed, but not changed from one value to another
+// in one step: a changed one would point the running instance at other
+// data. The operator also refuses any value but the prefix in use on an
+// instance that runs, so a wrong value is removed and the instance goes on.
 // +kubebuilder:validation:XValidation:rule="self.bucket == oldSelf.bucket && self.region == oldSelf.region",message="bucket and region cannot change"
-// +kubebuilder:validation:XValidation:rule="!has(oldSelf.prefix) || (has(self.prefix) && self.prefix == oldSelf.prefix)",message="prefix cannot change once set"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.prefix) || !has(self.prefix) || self.prefix == oldSelf.prefix",message="prefix cannot change from one value to another"
 type S3Store struct {
 	// Bucket is the existing bucket the instance stores everything in, under
 	// its prefix.
@@ -97,8 +99,8 @@ type S3Store struct {
 	// a slash. Unset, it is the instance's own UID and a slash. Set it to
 	// <old-uid>/ to bring a new instance up on the data of a deleted one,
 	// after making sure nothing else still runs on that prefix. On an
-	// instance that already runs, it may only be set to the prefix in use,
-	// status.store.prefix; anything else is refused as InvalidSpec.
+	// instance that already runs, any value but the prefix in use,
+	// status.store.prefix, is refused as InvalidSpec until it is removed.
 	// +optional
 	// +kubebuilder:validation:MaxLength=256
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*/$`
@@ -155,7 +157,7 @@ type EdgeTLS struct {
 	// PlainHTTP says whether the role Services also expose plain HTTP on
 	// 9200. Exposed, the default, keeps it there for clients. PodOnly takes
 	// it off the Services, so clients reach the instance only over TLS
-	// through them; the node still serves 9200 on its Pod IP for probes,
+	// through them (h2c, clear text too, cannot be set with it); the node still serves 9200 on its Pod IP for probes,
 	// scraping and the operator's settings PUT, which then goes to a Ready
 	// ingest Pod. Pair PodOnly with networkPolicy to keep other Pods off
 	// 9200 too.
@@ -176,6 +178,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="[has(self.tls) ? self.tls.port : 0, has(self.h2c) ? self.h2c.port : 0, has(self.grpc) ? self.grpc.port : 0].filter(p, p != 0).all(p, p != 9200 && p != 9300)",message="edge ports cannot reuse 9200 or 9300"
 // +kubebuilder:validation:XValidation:rule="[has(self.tls) ? self.tls.port : 0, has(self.h2c) ? self.h2c.port : 0, has(self.grpc) ? self.grpc.port : 0].filter(p, p != 0).all(p, [has(self.tls) ? self.tls.port : 0, has(self.h2c) ? self.h2c.port : 0, has(self.grpc) ? self.grpc.port : 0].filter(q, q == p).size() == 1)",message="TCP edge ports must differ"
 // +kubebuilder:validation:XValidation:rule="!has(self.h3) || has(self.tls)",message="h3 needs tls for its certificate"
+// +kubebuilder:validation:XValidation:rule="!has(self.h2c) || !has(self.tls) || !has(self.tls.plainHTTP) || self.tls.plainHTTP != 'PodOnly'",message="plainHTTP: PodOnly keeps clear text off the Services, so h2c cannot be set with it"
 //
 // The edge reserves its buffers from the node's request-body pool at start,
 // and the node exits if they do not fit. gRPC reserves about

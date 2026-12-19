@@ -562,29 +562,34 @@ encrypted.
 
 - **`spec.store.s3.prefix`** (optional, `^[A-Za-z0-9][A-Za-z0-9._-]*(/...)*/$`,
   at most 256). Unset renders the same `<uid>/` base as before, so no revision
-  changes and no Pod rolls on upgrade. CEL lets it be set once (at creation,
-  or later for GitOps pinning) and never changed or removed; the operator
-  refuses as `InvalidSpec` any value other than `status.store.prefix` on an
-  instance that has recorded one. It also refuses, as `InvalidSpec`, the
-  newer of two instances in the namespace on the same endpoint, bucket and an
-  equal or nested prefix: the one already running (recorded prefix) wins, then
-  the older, then the lower UID, so creation times of one-second resolution
-  cannot flip it. The check reads instances from the cache and cannot see
+  changes and no Pod rolls on upgrade. CEL lets it be set or removed but not
+  changed from one value to another; the operator refuses as `InvalidSpec`
+  any value other than `status.store.prefix` on an instance that has recorded
+  one, so a typo is removed and the instance goes on (the code review found
+  that an immutable field would have wedged it for good). It holds back, as
+  `PrefixInUse` checked every 30 s, the newer of two instances in the
+  namespace on the same endpoint, bucket and an equal or nested prefix (the
+  one already running wins, then the older, then the lower UID, so creation
+  times of one-second resolution cannot flip it), and an instance adopting a
+  prefix while Pods of a deleted instance are still stopping. The check reads instances from the cache and cannot see
   other namespaces or clusters. `cluster.name` stays the instance name:
   against the node binary on a file store, a node with another cluster name on
   the same base served the old documents and cluster settings and replayed an
   acknowledged but unpublished write (provisional).
 - **`spec.edge.tls.plainHTTP`**: `Exposed` (unset) or `PodOnly`. PodOnly takes
   9200 off both role Services and sends the settings PUT to a Ready ingest
-  Pod's IP, a different Pod each 30 s retry period. Not a revision input. No
+  Pod's IP, a different Pod each 30 s retry period. Not a revision input, and
+  refused with `h2c`, which is clear text too. No
   default: a CRD default is applied to stored objects, so `PodOnly` would cut
   existing clients off on upgrade.
 - **`spec.networkPolicy`** `{clients, metrics}`: absent keeps no policy; set,
   the operator keeps `<name>-nodes` (ingress only): the instance's Pods to all
-  ports, the operator's Pods (`--operator-pod-labels`) to 9200, `clients` (or
+  ports, the operator's Pods (`--operator-pod-labels`, in
+  `--operator-namespace`) to 9200, `clients` (or
   any source when empty, so load balancers and host-network sources pass) to
   the client ports, `metrics` to 9200. Owned, cached on the instance label,
-  put back when edited, removed when the field goes. RBAC gains
+  put back when edited, removed when the field goes. Peers the API server
+  would refuse are `InvalidSpec`, so a bad one never stops Pod work. RBAC gains
   `networkpolicies`; an operator without it cannot sync its cache, so
   `install.yaml` ships both together.
 - Transport TLS is a node gap; the operator cannot add it.

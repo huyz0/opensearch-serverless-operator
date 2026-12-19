@@ -13,7 +13,7 @@ This page says what is protected by default, what is not, and what you should ad
 
 The node always serves 9200: the probes, the drain and the operator's cluster settings PUT use it. With `security` on, a client that uses 9200 sends its password in clear text. Two settings keep clients off it:
 
-- `edge.tls.plainHTTP: PodOnly` takes 9200 off both role Services, so clients that go through them can only use TLS. The operator then sends its settings PUT to a Ready ingest Pod's IP instead of the Service. Pods are not rolled. It is not the default because it breaks clients that use 9200 today.
+- `edge.tls.plainHTTP: PodOnly` takes 9200 off both role Services, so clients that go through them can only use TLS (`h2c`, clear text too, cannot be set with it). The operator then sends its settings PUT to a Ready ingest Pod's IP instead of the Service. Pods are not rolled. It is not the default because it breaks clients that use 9200 today.
 - `networkPolicy` (below) then keeps other Pods from reaching 9200 on a Pod IP.
 
 ## Recommended NetworkPolicy
@@ -36,13 +36,13 @@ The policy admits, for ingress only:
 | From | Ports |
 |---|---|
 | the instance's own Pods | every port, so transport on 9300 is open only to them |
-| the operator's Pods (`--operator-pod-labels`, default `app.kubernetes.io/name=oss-operator`) | 9200, for the settings PUT |
+| the operator's Pods (`--operator-pod-labels`, default `app.kubernetes.io/name=oss-operator`, in `--operator-namespace`) | 9200, for the settings PUT |
 | `clients`, or any source when it is empty | 9200 unless `plainHTTP` is `PodOnly`, and the edge ports (h3 over UDP) |
 | `metrics` | 9200 |
 
 `networkPolicy: {}` is the least you should set: it changes nothing for clients and locks transport to the instance. It is not on by default, because anything else that dials 9300, such as nodes run outside the operator on the same bucket, would be cut off on an operator upgrade.
 
-Probes run inside the Pod (exec) or come from the kubelet, which most network plugins admit. A metrics peer can call the whole API on 9200, because metrics and the API share the port; with `security` on it still needs credentials. If you also restrict egress with a policy of your own, allow DNS (port 53, UDP and TCP), the peers on 9200 and 9300, the bucket endpoint, and the Kubernetes API server (only with `membership: kubernetes`). A network plugin that does not enforce NetworkPolicy leaves every port open, and the operator cannot tell.
+Probes run inside the Pod (exec) or, without `security`, come from the kubelet, which most network plugins admit (Calico and Cilium do by default); check yours. A metrics peer can call the whole API on 9200, because metrics and the API share the port; with `security` on it still needs credentials. If you also restrict egress with a policy of your own, allow DNS (port 53, UDP and TCP), the peers on 9200 and 9300, the bucket endpoint, and the Kubernetes API server (only with `membership: kubernetes`). A network plugin that does not enforce NetworkPolicy leaves every port open, and the operator cannot tell.
 
 ## Credentials and Secrets
 

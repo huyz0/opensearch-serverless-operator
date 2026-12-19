@@ -11,6 +11,7 @@ The operator is one binary, `cmd/oss-operator`, run as a single-replica Deployme
 | `--workers` | `4` | Instances reconciled at once, so one slow settings PUT (up to 10 s) does not hold the others. |
 | `--health-probe-bind-address` | `:8081` | Serves `/healthz` and `/readyz`. |
 | `--metrics-bind-address` | `0` (off) | Controller metrics listen address. |
+| `--operator-namespace` | `$POD_NAMESPACE` | The operator's own namespace. An instance in another namespace selects the operator there in its NetworkPolicy. |
 | `--operator-pod-labels` | `app.kubernetes.io/name=oss-operator` | Labels of the operator's own Pods, `k=v[,k=v]`. An instance's NetworkPolicy admits them to 9200 for the settings PUT; change it if you relabel the Deployment. |
 
 ## Deployment

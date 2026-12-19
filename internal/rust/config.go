@@ -92,6 +92,9 @@ func Validate(instance *v1alpha2.OpenSearchServerless) error {
 	if err := validatePluginPolicy(spec); err != nil {
 		return err
 	}
+	if err := validateNetworkPolicy(spec.NetworkPolicy); err != nil {
+		return err
+	}
 	// The API server allows setting the prefix once on a running instance;
 	// only the prefix already in use keeps the running nodes on their data.
 	if store := instance.Status.Store; store != nil && store.Prefix != "" && StorePrefix(instance) != store.Prefix {

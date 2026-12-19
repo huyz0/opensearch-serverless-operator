@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
@@ -23,6 +24,12 @@ func claimedPrefix(instance *v1alpha2.OpenSearchServerless) string {
 // other.
 func overlaps(a, b string) bool {
 	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
+}
+
+// sameEndpoint compares endpoints as the node uses them, a trailing slash
+// aside.
+func sameEndpoint(a, b string) bool {
+	return strings.TrimSuffix(a, "/") == strings.TrimSuffix(b, "/")
 }
 
 // older says which of two instances claiming the same data keeps it, the
@@ -51,7 +58,7 @@ func prefixConflict(instance *v1alpha2.OpenSearchServerless, others []v1alpha2.O
 			continue
 		}
 		theirs := other.Spec.Store.S3
-		if theirs.Endpoint != mine.Endpoint || theirs.Bucket != mine.Bucket {
+		if !sameEndpoint(theirs.Endpoint, mine.Endpoint) || theirs.Bucket != mine.Bucket {
 			continue
 		}
 		if overlaps(prefix, claimedPrefix(other)) && older(other, instance) {
@@ -61,12 +68,36 @@ func prefixConflict(instance *v1alpha2.OpenSearchServerless, others []v1alpha2.O
 	return nil
 }
 
-// storeConflict reports an older instance of the namespace on the same
-// data, read from the cache at no API request.
+// storeConflict reports another instance of the namespace on the same data,
+// or, for an instance that names a prefix and has not started, Pods of a
+// deleted instance still stopping: until they are gone they may still write
+// to the prefix this one is about to adopt. Both come from the cache, at no
+// API request.
 func (r *Reconciler) storeConflict(ctx context.Context, instance *v1alpha2.OpenSearchServerless) (conflict, err error) {
 	var list v1alpha2.OpenSearchServerlessList
 	if err := r.List(ctx, &list, client.InNamespace(instance.Namespace)); err != nil {
 		return nil, err
 	}
-	return prefixConflict(instance, list.Items), nil
+	if conflict := prefixConflict(instance, list.Items); conflict != nil {
+		return conflict, nil
+	}
+	if instance.Spec.Store.S3.Prefix == "" || instance.Status.Store != nil {
+		return nil, nil
+	}
+	live := map[string]bool{string(instance.UID): true}
+	for i := range list.Items {
+		if list.Items[i].DeletionTimestamp == nil {
+			live[string(list.Items[i].UID)] = true
+		}
+	}
+	var pods corev1.PodList
+	if err := r.List(ctx, &pods, client.InNamespace(instance.Namespace), client.HasLabels{LabelUID}); err != nil {
+		return nil, err
+	}
+	for i := range pods.Items {
+		if owner := pods.Items[i].Labels[LabelUID]; !live[owner] {
+			return fmt.Errorf("store.s3.prefix: Pod %s of deleted instance %s is still stopping; waiting for it before using %q", pods.Items[i].Name, owner, instance.Spec.Store.S3.Prefix), nil
+		}
+	}
+	return nil, nil
 }

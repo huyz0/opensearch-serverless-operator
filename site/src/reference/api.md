@@ -31,7 +31,7 @@ At least one of `ingest` and `search` is required; a working instance needs both
 | `region` | string, required | Signs requests, `^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$`. Cannot change. |
 | `endpoint` | string, required | `http(s)://host[:port]` with no path. |
 | `credentialsSecretRef` | `{name}`, required | Immutable Secret with `access-key-id` and `secret-access-key`. Its UID is pinned. |
-| `prefix` | string, up to 256 | The key prefix of the instance's data, ending in `/`, segments of letters, digits, `.`, `_` and `-` starting with a letter or digit. Unset: the instance's UID and `/`. Can be set once and never changed or removed; on a running instance only to `status.store.prefix`. See [Protect the data](../guides/data-safety.md#bring-a-deleted-instance-back). |
+| `prefix` | string, up to 256 | The key prefix of the instance's data, ending in `/`, segments of letters, digits, `.`, `_` and `-` starting with a letter or digit. Unset: the instance's UID and `/`. Can be set or removed, but not changed from one value to another; on a running instance any value but `status.store.prefix` is `InvalidSpec` until removed. See [Protect the data](../guides/data-safety.md#bring-a-deleted-instance-back). |
 
 ### SecretKeyReference
 
@@ -44,7 +44,7 @@ At least one of `ingest` and `search` is required; a working instance needs both
 
 | Field | Type | Notes |
 |---|---|---|
-| `tls` | `{port, secretRef, clientCASecretRef, plainHTTP}` | HTTPS (HTTP/1.1 and HTTP/2) from a `kubernetes.io/tls` Secret; `clientCASecretRef` (a Secret with `ca.crt`) requires client certificates. `plainHTTP`: `Exposed` (unset) keeps 9200 on the role Services; `PodOnly` takes it off them, without rolling Pods. |
+| `tls` | `{port, secretRef, clientCASecretRef, plainHTTP}` | HTTPS (HTTP/1.1 and HTTP/2) from a `kubernetes.io/tls` Secret; `clientCASecretRef` (a Secret with `ca.crt`) requires client certificates. `plainHTTP`: `Exposed` (unset) keeps 9200 on the role Services; `PodOnly` takes it off them, without rolling Pods, and cannot be set with `h2c`. |
 | `h2c` | `{port}` | Clear-text HTTP/2. |
 | `grpc` | `{port}` | The gRPC API; TLS when `tls` is set. |
 | `h3` | `{port}` | HTTP/3 over UDP; needs `tls`. |

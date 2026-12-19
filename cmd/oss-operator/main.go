@@ -25,6 +25,7 @@ type options struct {
 	leaderElection                               bool
 	workers                                      int
 	operatorPodLabels                            map[string]string
+	operatorNamespace                            string
 }
 
 func parse(args []string) (options, error) {
@@ -35,6 +36,7 @@ func parse(args []string) (options, error) {
 	flags.StringVar(&o.watchNamespace, "watch-namespace", os.Getenv("WATCH_NAMESPACE"), "Namespace of the managed instances and the leader election lease")
 	flags.BoolVar(&o.leaderElection, "leader-elect", true, "Use leader election")
 	flags.IntVar(&o.workers, "workers", 4, "Instances reconciled at once")
+	flags.StringVar(&o.operatorNamespace, "operator-namespace", os.Getenv("POD_NAMESPACE"), "The operator's own namespace, for NetworkPolicies of instances in another")
 	podLabels := flags.String("operator-pod-labels", "app.kubernetes.io/name=oss-operator",
 		"Labels of the operator's own Pods, as k=v[,k=v]: an instance's NetworkPolicy admits them to 9200 for the settings PUT")
 	if err := flags.Parse(args); err != nil {
@@ -87,7 +89,7 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
-	if err := (&rust.Reconciler{Client: mgr.GetClient(), Workers: o.workers, OperatorPodLabels: o.operatorPodLabels}).SetupWithManager(mgr); err != nil {
+	if err := (&rust.Reconciler{Client: mgr.GetClient(), Workers: o.workers, OperatorPodLabels: o.operatorPodLabels, OperatorNamespace: o.operatorNamespace}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

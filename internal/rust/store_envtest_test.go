@@ -34,7 +34,7 @@ func TestReconcileRecordsThePrefixAndAdoptsADeletedInstancesData(t *testing.T) {
 	k.create(second)
 	k.reconcile()
 	c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady)
-	if c == nil || c.Reason != "InvalidSpec" || !strings.Contains(c.Message, "instance demo already uses") {
+	if c == nil || c.Reason != "PrefixInUse" || !strings.Contains(c.Message, "instance demo already uses") {
 		t.Fatalf("condition %+v", c)
 	}
 	for _, p := range k.pods() {
@@ -42,9 +42,23 @@ func TestReconcileRecordsThePrefixAndAdoptsADeletedInstancesData(t *testing.T) {
 			t.Fatal("created a Pod on data another instance runs")
 		}
 	}
-	// Once the first is gone, the second runs on its data.
+	// Once the first is gone, the second waits for its Pods to stop (the
+	// test API server has no garbage collector, so they stay until removed),
+	// then runs on its data.
 	if err := k.c.Delete(context.Background(), first); err != nil {
 		t.Fatal(err)
+	}
+	k.reconcile()
+	c = meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady)
+	if c == nil || c.Reason != "PrefixInUse" || !strings.Contains(c.Message, "is still stopping") {
+		t.Fatalf("adopted while the old Pods run: %+v", c)
+	}
+	for _, p := range k.pods() {
+		if p.Labels[LabelInstance] == "demo" {
+			if err := k.c.Delete(context.Background(), &p, client.GracePeriodSeconds(0)); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	k.reconcile()
 	got := k.instance()
@@ -58,13 +72,18 @@ func TestReconcileRecordsThePrefixAndAdoptsADeletedInstancesData(t *testing.T) {
 	}
 }
 
-func TestReconcileRefusesAPrefixSetLaterToOtherData(t *testing.T) {
+func TestReconcileRefusesAPrefixSetLaterToOtherDataUntilItIsRemoved(t *testing.T) {
 	k := readyInstance(t)
 	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.Store.S3.Prefix = "someone-else/" })
 	k.reconcile()
 	c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady)
 	if c == nil || c.Reason != "InvalidSpec" || !strings.Contains(c.Message, "already uses") {
 		t.Fatalf("condition %+v", c)
+	}
+	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.Store.S3.Prefix = "" })
+	k.reconcile()
+	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("not Ready again after removing the prefix: %+v", c)
 	}
 }
 
