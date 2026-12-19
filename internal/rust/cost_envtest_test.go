@@ -282,7 +282,12 @@ func TestOperatorAPICost(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	quiet(meter)
-	report(t, "boot", meter)
+	boot := report(t, "boot", meter)
+	// Booting records one event per Pod created and one Ready per instance,
+	// plus at most the settings condition's; nothing per pass.
+	if events := boot["POST events"] + boot["PATCH events"]; events > instances*5 {
+		t.Errorf("boot recorded %d events for %d instances; want at most %d", events, instances, instances*5)
+	}
 
 	// Kubelet status churn: each Pod's status changes three times.
 	meter.reset()
@@ -316,6 +321,9 @@ func TestOperatorAPICost(t *testing.T) {
 	// changes, and the pinned Secrets are re-read at most every recheckEvery.
 	if counts["LIST pods"] != 0 {
 		t.Errorf("status churn listed Pods %d times; want 0", counts["LIST pods"])
+	}
+	if events := counts["POST events"] + counts["PATCH events"]; events != 0 {
+		t.Errorf("status churn recorded %d events; want 0", events)
 	}
 	if counts["GET secrets"] > instances {
 		t.Errorf("status churn read Secrets %d times; want at most one per instance", counts["GET secrets"])

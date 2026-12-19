@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -48,6 +49,8 @@ type Reconciler struct {
 	Now func() time.Time
 	// Workers is how many instances are reconciled at once; 0 means 1.
 	Workers int
+	// Recorder records the instance's events; SetupWithManager defaults it.
+	Recorder record.EventRecorder
 }
 
 // SetupWithManager registers the reconciler and the objects it owns.
@@ -60,6 +63,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.Settings == nil {
 		r.Settings = HTTPSettings{}
+	}
+	if r.Recorder == nil {
+		r.Recorder = mgr.GetEventRecorderFor("oss-operator")
 	}
 	workers := r.Workers
 	if workers < 1 {
@@ -99,18 +105,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 			}
 			return ctrl.Result{}, serr
 		}
+		// Only a saved change is news: a pass whose status write failed
+		// sees the same change again.
+		r.announce(&instance, before)
 	}
 	return result, err
 }
 
 func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearchServerless) (ctrl.Result, error) {
 	if err := Validate(instance); err != nil {
-		r.setReady(instance, metav1.ConditionFalse, "InvalidSpec", err.Error())
+		r.setStalled(instance, "InvalidSpec", err.Error())
 		return ctrl.Result{}, nil
 	}
 	credentials, admin, readNow, err := r.pinnedSecrets(ctx, instance)
 	if err != nil {
-		r.setReady(instance, metav1.ConditionFalse, "CredentialsUnavailable", err.Error())
+		r.setStalled(instance, "CredentialsUnavailable", err.Error())
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	instance.Status.CredentialsUID = credentials
@@ -164,7 +173,7 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		fresh, freshAdmin, err := r.readPinnedSecrets(ctx, instance)
 		if err != nil {
 			r.forgetPins(instance)
-			r.setReady(instance, metav1.ConditionFalse, "CredentialsUnavailable", err.Error())
+			r.setStalled(instance, "CredentialsUnavailable", err.Error())
 			return ctrl.Result{RequeueAfter: time.Minute}, nil
 		}
 		if pins(fresh, freshAdmin) != pins(credentials, admin) {
@@ -201,14 +210,20 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 			return ctrl.Result{}, fmt.Errorf("create %s Pod in %s: %w", action.Role, action.Zone, err)
 		}
 		logger.Info("created node Pod", "pod", pod.Name, "role", action.Role, "zone", action.Zone, "reason", action.Reason)
+		r.event(instance, corev1.EventTypeNormal, "CreatedPod", fmt.Sprintf("created %s Pod %s in %s (%s)", action.Role, pod.Name, action.Zone, action.Reason))
 		return ctrl.Result{RequeueAfter: progressRequeue}, nil
 	case ActionDelete:
 		victim := action.Pod
 		uid := victim.UID
-		if err := r.Delete(ctx, victim, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+		err := r.Delete(ctx, victim, client.Preconditions{UID: &uid})
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{RequeueAfter: progressRequeue}, nil
+		}
+		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("delete Pod %s: %w", victim.Name, err)
 		}
 		logger.Info("deleted node Pod", "pod", victim.Name, "role", action.Role, "zone", action.Zone, "reason", action.Reason)
+		r.event(instance, corev1.EventTypeNormal, "DeletedPod", fmt.Sprintf("deleted %s Pod %s in %s (%s)", action.Role, victim.Name, action.Zone, action.Reason))
 		return ctrl.Result{RequeueAfter: progressRequeue}, nil
 	case ActionWait:
 		return ctrl.Result{RequeueAfter: progressRequeue}, nil
@@ -538,6 +553,9 @@ func (r *Reconciler) recordStatus(instance *v1alpha2.OpenSearchServerless, group
 		p.Updated += zs.Updated
 		p.Zones = append(p.Zones, zs)
 	}
+	for _, p := range pools {
+		p.Summary = fmt.Sprintf("%d/%d", p.Ready, p.Desired)
+	}
 	instance.Status.Ingest = pools[v1alpha2.RoleIngest]
 	instance.Status.Search = pools[v1alpha2.RoleSearch]
 	if degraded != "" {
@@ -550,7 +568,12 @@ func (r *Reconciler) recordStatus(instance *v1alpha2.OpenSearchServerless, group
 		r.setReady(instance, metav1.ConditionTrue, "Ready", "every role and zone has its replicas ready at the current revision")
 		return
 	}
+	// A wait's reason already says it waits: WaitingForDrain, not
+	// WaitWaitingForDrain.
 	reason := string(action.Kind) + action.Reason
+	if action.Kind == ActionWait {
+		reason = action.Reason
+	}
 	message := fmt.Sprintf("%s %s in %s/%s", action.Kind, action.Reason, action.Role, action.Zone)
 	if action.Kind == ActionNone {
 		reason, message = "WaitingForPods", "every Pod exists; waiting for them to be ready at revision "+revision
@@ -563,6 +586,13 @@ func (r *Reconciler) recordStatus(instance *v1alpha2.OpenSearchServerless, group
 	}
 	r.setCondition(instance, ConditionProgressing, metav1.ConditionTrue, reason, message)
 	r.setReady(instance, metav1.ConditionFalse, "Progressing", message)
+}
+
+// setStalled reports a pass that could not plan at all: the instance is
+// neither ready nor progressing until the reason goes away.
+func (r *Reconciler) setStalled(instance *v1alpha2.OpenSearchServerless, reason, message string) {
+	r.setCondition(instance, ConditionProgressing, metav1.ConditionFalse, reason, message)
+	r.setReady(instance, metav1.ConditionFalse, reason, message)
 }
 
 func (r *Reconciler) setReady(instance *v1alpha2.OpenSearchServerless, status metav1.ConditionStatus, reason, message string) {

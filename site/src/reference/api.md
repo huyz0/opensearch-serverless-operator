@@ -97,6 +97,6 @@ Ports are 1024 to 65535; TCP ports must differ from each other and from 9200 and
 
 ## Printed columns
 
-`kubectl get oss` prints `Ready`, `Reason` and `Age`; `-o wide` adds `Revision`.
+`kubectl get oss` prints `Ready`; `Step`, the `Progressing` reason (the step a rollout is on, `Complete` once settled, or what stops it, such as `InvalidSpec`); `Ingest` and `Search`, each pool's ready Pods out of its desired count; and `Age`. `-o wide` adds `Revision`.
 
 Back to the [Reference](../reference.md).

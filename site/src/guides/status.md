@@ -1,13 +1,13 @@
 # Status and conditions
 
-The instance's status says what the operator is doing and why it is waiting, so you rarely need to read Pods or logs first. `kubectl get oss` shows `Ready` and its reason; `-o yaml` shows every condition, the revision, and ready and updated counts per pool and zone.
+The instance's status says what the operator is doing and why it is waiting, so you rarely need to read Pods or logs first. `kubectl get oss` shows `Ready`, the step the operator is on (the `Progressing` reason, `Complete` once settled), and each pool's ready Pods out of its desired count (`Ingest 1/1`, `Search 2/3`); `kubectl describe oss` adds the instance's events; `-o yaml` shows every condition, the revision, and ready and updated counts per pool and zone.
 
 ## Conditions
 
 | Condition | True means | Reasons |
 |---|---|---|
 | `Ready` | every role and zone has its replicas ready at the current revision | `Ready`; when false: `Progressing`, `InvalidSpec`, `CredentialsUnavailable` |
-| `Progressing` | a rollout, scale or repair is under way | the step, below; `Complete` when false |
+| `Progressing` | a rollout, scale or repair is under way | the step, below; when false: `Complete`, `InvalidSpec`, `CredentialsUnavailable` |
 | `Degraded` | some zone has fewer ready Pods than `minServing` | `BelowFloor`; `AtOrAboveFloor` when false |
 | `ClusterSettingsApplied` | `clusterSettings` are persisted | `Applied`, `NothingToApply`; when false: `WaitingForIngest`, `NoIngestPool`, `ApplyFailed` |
 
@@ -15,16 +15,16 @@ The instance's status says what the operator is doing and why it is waiting, so 
 
 ## Progressing reasons
 
-The reason is the action and its cause, and the message names the role, zone and Pod:
+The reason is the action and its cause (a wait names only its cause), and the message names the role, zone and Pod:
 
 | Reason | Meaning |
 |---|---|
 | `CreateBelowReplicas` | a zone has fewer Pods than `replicas`; creating one |
 | `CreateRolloutSurge` | creating a new-revision Pod before retiring an old one |
-| `WaitWaitingForPodToSettle` | the surge Pod is not yet Ready for `minReadySeconds` |
+| `WaitingForPodToSettle` | the surge Pod is not yet Ready for `minReadySeconds` |
 | `DeleteRolloutRetire` | retiring an old-revision Pod; its drain starts |
-| `WaitWaitingForDrain` | a removed Pod is still draining |
-| `WaitWaitingForFloor` | removing a Pod would take the zone below `minServing` |
+| `WaitingForDrain` | a removed Pod is still draining |
+| `WaitingForFloor` | removing a Pod would take the zone below `minServing` |
 | `DeleteRetireUnserving` | removing an old-revision Pod that is not serving anyway |
 | `DeleteScaleDown` | removing the newest surplus Pod |
 | `DeleteRemoveFinished` | removing a Pod that finished or failed |
@@ -40,9 +40,18 @@ If a Pod at the current revision cannot start or keeps failing, `Progressing` an
 
 A typical refusal is an edge whose buffers do not fit the memory pool; see [Listeners](edge.md#memory).
 
+## Events
+
+The operator records an event on the instance for each Pod it creates or deletes (`CreatedPod`, `DeletedPod`, with the role, zone and cause), and when a condition reaches a state worth knowing: `Ready`, `InvalidSpec` and `CredentialsUnavailable` for `Ready`; `BelowFloor` for `Degraded`, when a zone that had been at its floor drops below it (a new instance or zone starts below its floor while it boots, which is not news); `Applied` and `ApplyFailed` for cluster settings. Problems are `Warning` events. An event is recorded only when the reason changes, so a settled instance, or one retrying the same failure, records nothing more.
+
+```bash
+kubectl -n oss-system describe oss demo
+kubectl -n oss-system get events --field-selector involvedObject.name=demo
+```
+
 ## Spec and credential errors
 
-- `InvalidSpec`: something the API server could not check, such as an unknown `serverless.node.*` key or a bad plugin policy. The message says which. See [Node and cluster settings](settings.md).
+- `InvalidSpec`: something the API server could not check, such as an unknown `serverless.node.*` key or a bad plugin policy. `Progressing` turns false with the same reason, since nothing moves until the spec is fixed; the pool counts are those of the last pass that could plan. The message says which. See [Node and cluster settings](settings.md).
 - `CredentialsUnavailable`: a pinned Secret is missing, is not immutable, lacks a key, or the admin password does not match its hash. The operator checks again every minute. See [Security](security.md).
 
 Back to [Operations](../operations.md).

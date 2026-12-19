@@ -53,7 +53,7 @@ rules:
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get]
-  # Leader election: its lease, and the events it records on changes.
+  # Events on instances and leader election's own; leader election's lease.
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]

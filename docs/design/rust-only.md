@@ -411,7 +411,9 @@ controller checks for keys that are both a value and a group and for bad
 - One revision covers the whole instance, so a change to one pool rolls both.
   A revision per pool would cut the churn.
 - `$(POD_IP):9300` is malformed on IPv6 clusters.
-- An `InvalidSpec` pass leaves the pool counts and `Progressing` as they were.
+- An `InvalidSpec` pass left `Progressing` as it was. Fixed: `InvalidSpec` and
+  `CredentialsUnavailable` set `Progressing` false with the same reason; the
+  pool counts stay those of the last pass that could plan.
 - Rollouts went one Pod at a time across the instance. Search zones now
   roll side by side (see Rollout speed); a zone of hundreds of readers still
   takes hours.
