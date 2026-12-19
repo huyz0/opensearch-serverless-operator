@@ -100,11 +100,16 @@ var ebsDefaultSettings = map[string]string{
 	"cluster.routing.allocation.unassigned.node_left.delayed_timeout": strconv.Quote(nodeLeftDelay),
 }
 
-// quorumLogBytes is the node's quorum log replica cap: the spec's, or a
-// quarter of the smallest pool disk, at most the node's default.
-func quorumLogBytes(spec *v1alpha2.OpenSearchServerlessSpec) int64 {
+// quorumLogBytes is the node's quorum log replica cap: the spec's, else
+// the one persisted with the mode, else a quarter of the smallest pool
+// disk, at most the node's default.
+func quorumLogBytes(instance *v1alpha2.OpenSearchServerless) int64 {
+	spec := &instance.Spec
 	if q := spec.Storage.LocalCopies.QuorumLogSize; q != nil {
 		return q.Value()
+	}
+	if s := instance.Status.Storage; s != nil && s.QuorumLogBytes > 0 {
+		return s.QuorumLogBytes
 	}
 	smallest := int64(-1)
 	for _, role := range spec.Roles() {
@@ -119,8 +124,8 @@ func quorumLogBytes(spec *v1alpha2.OpenSearchServerlessSpec) int64 {
 // localCopyBytes is how much of a disk of capacity bytes the node may fill
 // with copies: what the filesystem leaves, less the quorum log's cap and the
 // headroom.
-func localCopyBytes(spec *v1alpha2.OpenSearchServerlessSpec, capacity int64) int64 {
-	return capacity*(100-fsReservePercent)/100 - quorumLogBytes(spec) - diskHeadroom
+func localCopyBytes(instance *v1alpha2.OpenSearchServerless, capacity int64) int64 {
+	return capacity*(100-fsReservePercent)/100 - quorumLogBytes(instance) - diskHeadroom
 }
 
 // validateEBS checks what the API server cannot: zones, disk budgets and
@@ -133,11 +138,19 @@ func validateEBS(instance *v1alpha2.OpenSearchServerless) error {
 	zones := map[string]bool{}
 	for _, role := range spec.Roles() {
 		for _, z := range spec.Pool(role).Zones {
+			if z.Replicas == 0 {
+				continue
+			}
 			zones[z.Name] = true
+			if z.MinServing >= z.Replicas {
+				// A roll restarts a Pod in place, with no surge, so the
+				// zone serves one fewer while it does.
+				return fmt.Errorf("%s zone %s: in storage.mode EBS a roll restarts each Pod in place, so minServing (%d) must be below replicas (%d)", role, z.Name, z.MinServing, z.Replicas)
+			}
 		}
 		size := spec.LocalCopiesSize(role)
-		if left := localCopyBytes(spec, size.Value()); left < 1<<30 {
-			return fmt.Errorf("storage.localCopies: a %s disk of %s leaves %d bytes for copies once the filesystem, the quorum log (%d bytes) and 1Gi of headroom are taken; give it at least 1Gi", role, size.String(), left, quorumLogBytes(spec))
+		if left := localCopyBytes(instance, size.Value()); left < 1<<30 {
+			return fmt.Errorf("storage.localCopies: a %s disk of %s leaves %d bytes for copies once the filesystem, the quorum log (%d bytes) and 1Gi of headroom are taken; give it at least 1Gi", role, size.String(), left, quorumLogBytes(instance))
 		}
 	}
 	if len(zones) < 3 {
@@ -153,7 +166,8 @@ func validateEBS(instance *v1alpha2.OpenSearchServerless) error {
 
 // ebsClusterSettings are the cluster settings mode EBS persists: the
 // read-at-start ones, and storage.ebs.enabled once the Pods have rolled onto
-// them (fleetReady).
+// them (fleetReady). Once persisted, enabled stays: ebs indices may exist,
+// and a roll or an unready Pod must not turn the mode off.
 func ebsClusterSettings(instance *v1alpha2.OpenSearchServerless, fleetReady bool) map[string]apiextensionsv1.JSON {
 	spec := &instance.Spec
 	if !spec.EBS() {
@@ -165,14 +179,14 @@ func ebsClusterSettings(instance *v1alpha2.OpenSearchServerless, fleetReady bool
 		"serverless.copies.holder.enabled":                 raw("true"),
 		"serverless.wal.node_log.quorum.replica.enabled":   raw("true"),
 		"serverless.wal.node_log.quorum.enabled":           raw("true"),
-		"serverless.wal.node_log.quorum.replica.max_bytes": raw(strconv.FormatInt(quorumLogBytes(spec), 10)),
+		"serverless.wal.node_log.quorum.replica.max_bytes": raw(strconv.FormatInt(quorumLogBytes(instance), 10)),
 	}
 	for key, value := range ebsDefaultSettings {
 		if _, set := spec.ClusterSettings[key]; !set {
 			settings[key] = raw(value)
 		}
 	}
-	if status := instance.Status.Storage; fleetReady && status != nil && status.Mode == v1alpha2.StorageEBS {
+	if status := instance.Status.Storage; status != nil && status.Mode == v1alpha2.StorageEBS && (status.Enabled || fleetReady) {
 		settings["serverless.storage.ebs.enabled"] = raw("true")
 	}
 	return settings
@@ -187,14 +201,17 @@ func ebsSettingsPersisted(instance *v1alpha2.OpenSearchServerless) bool {
 
 // fleetReady is whether every pool runs all its Pods Ready at its revision,
 // which, once the settings are persisted, means every node serves mode EBS.
+// A pool scaled to zero runs none and counts; the instance needs one Pod.
 func fleetReady(instance *v1alpha2.OpenSearchServerless) bool {
+	var desired int32
 	for _, role := range instance.Spec.Roles() {
 		s := instance.Status.PoolStatus(role)
-		if s == nil || s.Desired == 0 || s.Ready != s.Desired || s.Updated != s.Desired {
+		if s == nil || s.Ready != s.Desired || s.Updated != s.Desired {
 			return false
 		}
+		desired += s.Desired
 	}
-	return true
+	return desired > 0
 }
 
 // ebsNodeSettingsFor are a pool's node settings in mode EBS. The disk's
@@ -244,13 +261,12 @@ func ourLocalCopies(instance *v1alpha2.OpenSearchServerless, claim *corev1.Persi
 // tolerations that never evict it from a node that stops answering, and
 // annotations that keep autoscalers from moving it.
 func withLocalCopies(instance *v1alpha2.OpenSearchServerless, pod *corev1.Pod, slot int, capacity int64) {
-	spec := &instance.Spec
 	claim := SlotClaimName(instance, pod.Labels[LabelRole], pod.Labels[LabelZone], slot, v1alpha2.LocalCopiesVolumeName)
 	pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: v1alpha2.LocalCopiesVolumeName,
 		VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim}}})
 	c := &pod.Spec.Containers[0]
 	c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: v1alpha2.LocalCopiesVolumeName, MountPath: localCopiesDir})
-	c.Args = append(c.Args, "-Eserverless.node.local_copy_bytes="+strconv.FormatInt(localCopyBytes(spec, capacity), 10))
+	c.Args = append(c.Args, "-Eserverless.node.local_copy_bytes="+strconv.FormatInt(localCopyBytes(instance, capacity), 10))
 	// The node's EBS branch reads its zone only from this bootstrap
 	// variable; it ignores node.attr.zone, which podArgs passes too.
 	c.Env = append(c.Env, corev1.EnvVar{Name: envNodeZone, Value: pod.Labels[LabelZone]})

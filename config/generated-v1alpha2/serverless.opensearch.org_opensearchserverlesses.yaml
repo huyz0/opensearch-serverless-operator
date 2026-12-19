@@ -518,6 +518,9 @@ spec:
                 - zones
                 type: object
                 x-kubernetes-validations:
+                - message: 'a pool''s localCopies cannot be removed: its disks cannot
+                    shrink'
+                  rule: '!has(oldSelf.localCopies) || has(self.localCopies)'
                 - message: resources must request CPU and at least 768Mi of memory
                   rule: has(self.resources.requests) && 'cpu' in self.resources.requests
                     && 'memory' in self.resources.requests && quantity(string(self.resources.requests['memory'])).compareTo(quantity('768Mi'))
@@ -1175,6 +1178,9 @@ spec:
                 - zones
                 type: object
                 x-kubernetes-validations:
+                - message: 'a pool''s localCopies cannot be removed: its disks cannot
+                    shrink'
+                  rule: '!has(oldSelf.localCopies) || has(self.localCopies)'
                 - message: resources must request CPU and at least 768Mi of memory
                   rule: has(self.resources.requests) && 'cpu' in self.resources.requests
                     && 'memory' in self.resources.requests && quantity(string(self.resources.requests['memory'])).compareTo(quantity('768Mi'))
@@ -1267,7 +1273,8 @@ spec:
                         - type: string
                         description: |-
                           QuorumLogSize is the part of each disk the node's quorum log replica
-                          may use. Default a quarter of the smallest pool disk, at most 64Gi.
+                          may use. Default a quarter of the smallest pool disk when the mode is
+                          first persisted, at most 64Gi, then kept (status.storage.quorumLogBytes).
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       replaceLost:
@@ -1660,6 +1667,13 @@ spec:
                       Mode is the mode whose cluster settings are persisted; the Pods roll
                       once when it changes.
                     type: string
+                  quorumLogBytes:
+                    description: |-
+                      QuorumLogBytes is the quorum log replica cap persisted with the mode,
+                      kept when spec.storage.localCopies.quorumLogSize is unset so a change
+                      of disk sizes does not move it.
+                    format: int64
+                    type: integer
                 type: object
               store:
                 description: |-

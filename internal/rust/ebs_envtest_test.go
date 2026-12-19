@@ -228,8 +228,11 @@ func TestEBSScalesInByEvacuatingThenReleasingTheDisk(t *testing.T) {
 	// A yellow cluster takes no node away.
 	node.health = "yellow"
 	k.reconcile()
-	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionStorage); c == nil || c.Reason != "WaitingForHealth" {
-		t.Fatalf("storage condition %+v", c)
+	if p := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionProgressing); p == nil || !strings.HasSuffix(p.Reason, "WaitingForHealth") {
+		t.Fatalf("progressing %+v", p)
+	}
+	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionStorage); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("a held removal turned the storage condition %+v", c)
 	}
 	node.health = "green"
 	k.reconcile()
@@ -370,5 +373,17 @@ func TestEBSAdmission(t *testing.T) {
 	i.Spec.Storage.LocalCopies.Size = resource.MustParse("200Gi")
 	if err := k.c.Update(context.Background(), i); err != nil {
 		t.Fatalf("grow refused: %v", err)
+	}
+	// A pool's own size can be set, then not removed: its disks would shrink.
+	i = k.instance()
+	big := resource.MustParse("300Gi")
+	i.Spec.Search.LocalCopies = &v1alpha2.PoolLocalCopies{Size: &big}
+	if err := k.c.Update(context.Background(), i); err != nil {
+		t.Fatalf("pool size refused: %v", err)
+	}
+	i = k.instance()
+	i.Spec.Search.LocalCopies = nil
+	if err := k.c.Update(context.Background(), i); err == nil || !strings.Contains(err.Error(), "cannot be removed") {
+		t.Fatalf("pool localCopies removed: %v", err)
 	}
 }

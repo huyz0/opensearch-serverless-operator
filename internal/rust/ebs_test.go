@@ -108,6 +108,47 @@ func TestEBSRollsOnePodInPlaceAcrossTheWholeInstanceIngestFirst(t *testing.T) {
 	// While it settles, no other Pod rolls.
 	pods = replace(ebsFleet(i, "old"), got.Pod.Name, justReady(ebsPod(i, "ingest", "a", 0, "new", 2)))
 	expect(t, planEBS(i, nil, pods...), ActionWait, "WaitingForPodToSettle", "")
+	// With every Pod settled, a floor equal to the replicas (which
+	// validation refuses) holds the roll instead of taking a serving node.
+	i.Spec.Ingest.Zones[0].MinServing = 2
+	expect(t, planEBS(i, nil, ebsFleet(i, "old")...), ActionWait, "WaitingForFloor", "")
+}
+
+func TestEBSRestartsAnOutdatedPodThatIsNotReady(t *testing.T) {
+	i := ebsInstance()
+	broken := ebsPod(i, "search", "b", 0, "old", -1)
+	pods := replace(ebsFleet(i, "old"), broken.Name, broken)
+	// It serves nothing, so it is restarted at the new revision rather than
+	// waited for, which would hold the roll that fixes it.
+	expect(t, planEBS(i, nil, pods...), ActionDelete, reasonRollNotReady, broken.Name)
+	// At the new revision it is waited for.
+	broken.Labels[LabelRevision] = "new"
+	expect(t, planEBS(i, nil, pods...), ActionWait, "WaitingForPodToSettle", broken.Name)
+}
+
+func TestEBSStartsAWantedSlotWhileAnotherNodeLeaves(t *testing.T) {
+	i := ebsInstance()
+	fleet := ebsFleet(i, "new")
+	i.Spec.Search.Zones[1].Replicas = 1
+	leaving := ebsPod(i, "search", "c", 1, "new", 2)
+	leaving.Annotations = map[string]string{AnnotationEvacuation: evacuationRequested}
+	pods := replace(replace(fleet, leaving.Name, leaving), SlotName(i, "search", "c", 0), nil)
+	if len(pods) != len(fleet)-1 {
+		t.Fatalf("%d Pods", len(pods))
+	}
+	got := planEBS(i, nil, pods...)
+	if got.Kind != ActionCreate || got.Zone != "c" || got.Slot != 0 {
+		t.Fatalf("got %+v, want slot 0 of search c started", got)
+	}
+}
+
+func TestEBSRollsAWantedPodLeftMarkedForEvacuation(t *testing.T) {
+	i := ebsInstance()
+	// A scale-in undone: the slot is wanted again, and its node drained.
+	kept := ebsPod(i, "search", "c", 1, "new", 2)
+	kept.Annotations = map[string]string{AnnotationEvacuation: evacuationDrained}
+	pods := replace(ebsFleet(i, "new"), kept.Name, kept)
+	expect(t, planEBS(i, nil, pods...), ActionDelete, reasonRollInPlace, kept.Name)
 }
 
 func TestEBSRollsSearchOnlyAfterEveryWriter(t *testing.T) {
@@ -171,6 +212,26 @@ func TestEBSReplacesALostDiskBeforeAnythingElse(t *testing.T) {
 	}
 }
 
+func TestEBSReplacesLostDisksOneSlotAtATime(t *testing.T) {
+	i := ebsInstance()
+	other := ebsPod(i, "search", "c", 0, "new", -1)
+	pods := replace(replace(ebsFleet(i, "new"), SlotName(i, "search", "b", 1), nil), other.Name, other)
+	lost := map[string]bool{
+		SlotClaimName(i, "search", "b", 1, v1alpha2.LocalCopiesVolumeName): true,
+		SlotClaimName(i, "search", "c", 0, v1alpha2.LocalCopiesVolumeName): true,
+	}
+	// The first replaced slot starts again before anything else.
+	got := planEBS(i, lost, pods...)
+	if got.Kind != ActionCreate || got.Zone != "b" || got.Slot != 1 {
+		t.Fatalf("got %+v, want slot 1 of search b started", got)
+	}
+	// While its new Pod starts, the second lost disk waits.
+	pods = append(pods, ebsPod(i, "search", "b", 1, "new", -1))
+	if got := planEBS(i, lost, pods...); got.Kind == ActionReplaceDisk {
+		t.Fatalf("replaced a second disk while the first slot starts: %+v", got)
+	}
+}
+
 func TestEBSMovesPodsFromBeforeTheModeOneAtATime(t *testing.T) {
 	i := ebsInstance()
 	var pods []*corev1.Pod
@@ -219,6 +280,14 @@ func TestEBSValidation(t *testing.T) {
 			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"serverless.copies.holder.enabled": {Raw: []byte("false")}}
 			return "follows storage.mode EBS"
 		},
+		"a zone at zero replicas": func(i *v1alpha2.OpenSearchServerless) string {
+			i.Spec.Search.Zones[1].Replicas = 0
+			return "at least 3 zones"
+		},
+		"a floor that stops a roll": func(i *v1alpha2.OpenSearchServerless) string {
+			i.Spec.Search.Zones[0].MinServing = 2
+			return "minServing (2) must be below replicas (2)"
+		},
 		"a disk too small for its quorum log": func(i *v1alpha2.OpenSearchServerless) string {
 			q := resource.MustParse("10Gi")
 			i.Spec.Storage.LocalCopies.Size = resource.MustParse("11Gi")
@@ -239,22 +308,49 @@ func TestEBSValidation(t *testing.T) {
 func TestEBSDiskBudgets(t *testing.T) {
 	i := ebsInstance()
 	// A quarter of the smallest disk, at most the node's 64Gi default.
-	if got := quorumLogBytes(&i.Spec); got != 25<<30 {
+	if got := quorumLogBytes(i); got != 25<<30 {
 		t.Fatalf("quorum log %d", got)
 	}
 	big := resource.MustParse("1Ti")
 	i.Spec.Search.LocalCopies = &v1alpha2.PoolLocalCopies{Size: &big}
-	if got := quorumLogBytes(&i.Spec); got != 25<<30 {
+	if got := quorumLogBytes(i); got != 25<<30 {
 		t.Fatalf("quorum log with a bigger search disk %d", got)
 	}
 	i.Spec.Storage.LocalCopies.Size = resource.MustParse("1Ti")
-	if got := quorumLogBytes(&i.Spec); got != 64<<30 {
+	if got := quorumLogBytes(i); got != 64<<30 {
 		t.Fatalf("quorum log of 1Ti disks %d", got)
 	}
 	// What is left fits the disk with the filesystem's reserve and headroom.
 	capacity := int64(1 << 40)
-	if got := localCopyBytes(&i.Spec, capacity); got+quorumLogBytes(&i.Spec)+diskHeadroom+capacity/20 > capacity {
+	if got := localCopyBytes(i, capacity); got+quorumLogBytes(i)+diskHeadroom+capacity/20 > capacity {
 		t.Fatalf("budgets overfill the disk: copies %d", got)
+	}
+	// Once persisted, the derived cap stays when the disks change.
+	i.Status.Storage = &v1alpha2.StorageStatus{Mode: v1alpha2.StorageEBS, QuorumLogBytes: 25 << 30}
+	if got := quorumLogBytes(i); got != 25<<30 {
+		t.Fatalf("persisted quorum log moved to %d", got)
+	}
+	q := resource.MustParse("8Gi")
+	i.Spec.Storage.LocalCopies.QuorumLogSize = &q
+	if got := quorumLogBytes(i); got != 8<<30 {
+		t.Fatalf("the spec's quorum log size is %d", got)
+	}
+}
+
+func TestEBSFleetReadyCountsAPoolScaledToZero(t *testing.T) {
+	i := ebsInstance()
+	i.Status.Ingest = &v1alpha2.PoolStatus{Desired: 4, Ready: 4, Updated: 4}
+	i.Status.Search = &v1alpha2.PoolStatus{}
+	if !fleetReady(i) {
+		t.Fatal("a search pool at zero replicas kept the fleet from being ready")
+	}
+	i.Status.Ingest = &v1alpha2.PoolStatus{}
+	if fleetReady(i) {
+		t.Fatal("an instance with no Pod is ready")
+	}
+	i.Status.Ingest = &v1alpha2.PoolStatus{Desired: 4, Ready: 3, Updated: 4}
+	if fleetReady(i) {
+		t.Fatal("an unready Pod counted")
 	}
 }
 
@@ -275,6 +371,12 @@ func TestEBSClusterSettingsComeInTwoSteps(t *testing.T) {
 	}
 	if _, ok := ebsClusterSettings(i, true)["serverless.storage.ebs.enabled"]; !ok {
 		t.Fatal("ebs.enabled not sent once the fleet rolled")
+	}
+	// Once enabled it stays through a roll or an unready Pod: dropping it
+	// would PUT null and turn the mode off under existing ebs indices.
+	i.Status.Storage.Enabled = true
+	if _, ok := ebsClusterSettings(i, false)["serverless.storage.ebs.enabled"]; !ok {
+		t.Fatal("ebs.enabled dropped while the fleet is not ready")
 	}
 	// A default the spec sets is the spec's.
 	i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"serverless.lifecycle.stop_drain_millis": {Raw: []byte("3000")}}
@@ -364,13 +466,18 @@ func TestEBSClaimOutlivesTheInstanceAndIsHeldByAFinalizer(t *testing.T) {
 func TestEBSPDBTakesOneNodeAtATime(t *testing.T) {
 	i := ebsInstance()
 	pdbs := PDBs(i)
-	last := pdbs[len(pdbs)-1]
-	if last.Spec.MaxUnavailable == nil || last.Spec.MaxUnavailable.IntValue() != 1 || last.Spec.Selector.MatchLabels[LabelRole] != "" {
-		t.Fatalf("instance-wide budget %+v", last.Spec)
+	// The eviction API refuses a Pod that two budgets select, so mode EBS
+	// renders the instance-wide budget alone.
+	if len(pdbs) != 1 {
+		t.Fatalf("%d budgets, want 1", len(pdbs))
 	}
-	if n := len(PDBs(testInstance())); n != len(pdbs)-1-2 {
-		// testInstance has one zone a pool; ebsInstance two.
-		t.Logf("pdbs %d vs %d", n, len(pdbs))
+	only := pdbs[0]
+	if only.Spec.MaxUnavailable == nil || only.Spec.MaxUnavailable.IntValue() != 1 || only.Spec.MinAvailable != nil ||
+		only.Spec.Selector.MatchLabels[LabelRole] != "" || only.Spec.Selector.MatchLabels[LabelZone] != "" {
+		t.Fatalf("instance-wide budget %+v", only.Spec)
+	}
+	if n := len(PDBs(testInstance())); n < 2 {
+		t.Fatalf("mode S3 keeps a budget per role and zone, got %d", n)
 	}
 }
 

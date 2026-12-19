@@ -26,7 +26,9 @@ var noteworthy = map[string]map[string]string{
 		"ApplyFailed": corev1.EventTypeWarning,
 	},
 	ConditionStorage: {
-		"Enabled":           corev1.EventTypeNormal,
+		"Enabled": corev1.EventTypeNormal,
+	},
+	ConditionEvacuation: {
 		"EvacuationBlocked": corev1.EventTypeWarning,
 	},
 }

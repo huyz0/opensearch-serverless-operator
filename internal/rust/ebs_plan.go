@@ -23,55 +23,87 @@ const (
 	reasonEvacuated   = "ScaleDownEvacuated"
 	reasonAbandoned   = "ScaleDownAbandoned"
 	reasonRollInPlace = "RolloutInPlace"
+	// reasonRollNotReady restarts an outdated Pod that is not Ready: it
+	// serves nothing, so neither the floor nor the health gate holds it.
+	reasonRollNotReady = "RolloutNotReady"
 )
 
 // PlanEBS chooses the next change in storage mode EBS, where each Pod is a
-// slot whose node name and disk outlive it. In order:
+// slot whose node name and disk outlive it. A Pod's slot is read from its
+// name. In order:
 //
 //   - remove a Pod that finished;
-//   - replace a disk reported lost, one slot at a time;
 //   - start the Pod of a wanted slot that has none, once the slot's previous
 //     Pod object is gone, so a slot's disk is never mounted by two Pods and a
 //     slot never takes another's name;
 //   - remove an abandoned Pod of a slot no longer wanted;
 //   - then, one disruption at a time across the whole instance: wait while a
-//     Pod is stopping or not yet settled; go on with the evacuation under
-//     way; roll an outdated Pod in place (ingest first, lowest slot first),
-//     keeping each zone's floor; and evacuate, then remove, the highest slot
-//     no longer wanted.
+//     Pod is stopping; go on with the evacuation under way; replace a disk
+//     reported lost while every other Pod is settled; restart an outdated
+//     Pod that is not Ready, which serves nothing; wait while a Pod is not
+//     yet settled; roll an outdated Pod in place (ingest first, lowest slot
+//     first), keeping each zone's floor; and evacuate, then remove, the
+//     highest slot no longer wanted.
 //
 // A roll never surges and never evacuates: the node comes back under its
-// name with its disk. lost marks the claims whose disks are lost; Pods
-// that predate the mode (no slot) are rolled away like outdated ones.
+// name with its disk. A wanted Pod still marked for evacuation, as after a
+// scale-in undone, is rolled like an outdated one: its restart ends the
+// node's drain. lost marks the claims whose disks are lost. Pods that
+// predate the mode (no slot) count toward their zone's replicas and are
+// evacuated and removed one at a time, each making room for a slot.
 func PlanEBS(instance *v1alpha2.OpenSearchServerless, groups []Group, revisions Revisions, now time.Time, lost map[string]bool) Action {
+	slot := func(g Group, pod *corev1.Pod) int { return heldSlot(instance, g.Role, g.Zone, pod) }
+	wanted := func(g Group, pod *corev1.Pod) bool {
+		s := slot(g, pod)
+		return s != noSlot && s < int(g.Spec.Replicas)
+	}
+	inSlot := func(g Group, s int) *corev1.Pod {
+		for _, pod := range g.Pods {
+			if slot(g, pod) == s {
+				return pod
+			}
+		}
+		return nil
+	}
+	outdated := func(g Group, pod *corev1.Pod) bool {
+		return pod.Labels[LabelRevision] != revisions[g.Role] || pod.Annotations[AnnotationEvacuation] != ""
+	}
+	act := func(kind ActionKind, g Group, pod *corev1.Pod, reason string) Action {
+		a := Action{Kind: kind, Role: g.Role, Zone: g.Zone, Pod: pod, Slot: noSlot, Reason: reason}
+		if pod != nil {
+			a.Slot = slot(g, pod)
+		}
+		return a
+	}
 	for _, g := range groups {
 		for _, pod := range g.Pods {
 			if pod.DeletionTimestamp == nil && (pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded) {
-				return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: pod, Slot: podSlot(pod), Reason: "RemoveFinished"}
+				return act(ActionDelete, g, pod, "RemoveFinished")
 			}
 		}
 	}
 	for _, g := range groups {
-		for slot := 0; slot < int(g.Spec.Replicas); slot++ {
-			if name := SlotClaimName(instance, g.Role, g.Zone, slot, v1alpha2.LocalCopiesVolumeName); lost[name] {
-				return Action{Kind: ActionReplaceDisk, Role: g.Role, Zone: g.Zone, Pod: g.inSlot(slot), Slot: slot, Reason: "Lost"}
+		// Leaving Pods do not count: a wanted slot is started again
+		// while another node evacuates.
+		serving := 0
+		for _, pod := range g.live() {
+			if wanted(g, pod) || slot(g, pod) == noSlot {
+				serving++
 			}
 		}
-	}
-	for _, g := range groups {
-		if int32(len(g.live())) >= g.Spec.Replicas {
+		if int32(serving) >= g.Spec.Replicas {
 			continue
 		}
-		for slot := 0; slot < int(g.Spec.Replicas); slot++ {
-			if g.inSlot(slot) == nil {
-				return Action{Kind: ActionCreate, Role: g.Role, Zone: g.Zone, Slot: slot, Reason: "BelowReplicas"}
+		for s := 0; s < int(g.Spec.Replicas); s++ {
+			if inSlot(g, s) == nil {
+				return Action{Kind: ActionCreate, Role: g.Role, Zone: g.Zone, Slot: s, Reason: "BelowReplicas"}
 			}
 		}
 	}
 	for _, g := range groups {
 		for _, pod := range g.live() {
-			if !g.wanted(pod) && pod.Annotations[AnnotationAbandon] == "true" {
-				return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: pod, Slot: podSlot(pod), Reason: reasonAbandoned}
+			if !wanted(g, pod) && pod.Annotations[AnnotationAbandon] == "true" {
+				return act(ActionDelete, g, pod, reasonAbandoned)
 			}
 		}
 	}
@@ -82,11 +114,21 @@ func PlanEBS(instance *v1alpha2.OpenSearchServerless, groups []Group, revisions 
 	}
 	for _, g := range groups {
 		for _, pod := range g.live() {
-			if v := pod.Annotations[AnnotationEvacuation]; v != "" && !g.wanted(pod) {
+			if v := pod.Annotations[AnnotationEvacuation]; v != "" && !wanted(g, pod) {
 				if v == evacuationDrained {
-					return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: pod, Slot: podSlot(pod), Reason: reasonEvacuated}
+					return act(ActionDelete, g, pod, reasonEvacuated)
 				}
-				return Action{Kind: ActionEvacuate, Role: g.Role, Zone: g.Zone, Pod: pod, Slot: podSlot(pod), Reason: "LeavingNode"}
+				return act(ActionEvacuate, g, pod, "LeavingNode")
+			}
+		}
+	}
+	if a, ok := replaceLost(instance, groups, now, lost, inSlot); ok {
+		return a
+	}
+	for _, g := range groups {
+		for _, pod := range g.live() {
+			if _, ready := readySince(pod); !ready && wanted(g, pod) && outdated(g, pod) {
+				return act(ActionDelete, g, pod, reasonRollNotReady)
 			}
 		}
 	}
@@ -94,19 +136,19 @@ func PlanEBS(instance *v1alpha2.OpenSearchServerless, groups []Group, revisions 
 		for _, pod := range g.live() {
 			if !g.settled(pod, now) {
 				if unschedulable(pod) {
-					return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Pod: pod, Reason: "WaitingForSchedule"}
+					return act(ActionWait, g, pod, "WaitingForSchedule")
 				}
-				return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Pod: pod, Reason: "WaitingForPodToSettle"}
+				return act(ActionWait, g, pod, "WaitingForPodToSettle")
 			}
 		}
 	}
 	for _, g := range groups {
 		var victim *corev1.Pod
 		for _, pod := range g.live() {
-			if !g.wanted(pod) || pod.Labels[LabelRevision] == revisions[g.Role] {
+			if !wanted(g, pod) || !outdated(g, pod) {
 				continue
 			}
-			if victim == nil || podSlot(pod) < podSlot(victim) {
+			if victim == nil || slot(g, pod) < slot(g, victim) {
 				victim = pod
 			}
 		}
@@ -114,41 +156,50 @@ func PlanEBS(instance *v1alpha2.OpenSearchServerless, groups []Group, revisions 
 			continue
 		}
 		if g.settledExcept(victim, now) < g.Spec.MinServing {
-			return Action{Kind: ActionWait, Role: g.Role, Zone: g.Zone, Pod: victim, Reason: "WaitingForFloor"}
+			return act(ActionWait, g, victim, "WaitingForFloor")
 		}
-		return Action{Kind: ActionDelete, Role: g.Role, Zone: g.Zone, Pod: victim, Slot: podSlot(victim), Reason: reasonRollInPlace}
+		return act(ActionDelete, g, victim, reasonRollInPlace)
 	}
 	var leaving *corev1.Pod
 	var from Group
 	for _, g := range groups {
 		for _, pod := range g.live() {
-			if g.wanted(pod) {
+			if wanted(g, pod) {
 				continue
 			}
-			if leaving == nil || podSlot(pod) > podSlot(leaving) {
+			if leaving == nil || slot(g, pod) > slot(from, leaving) {
 				leaving, from = pod, g
 			}
 		}
 	}
 	if leaving != nil {
-		return Action{Kind: ActionEvacuate, Role: from.Role, Zone: from.Zone, Pod: leaving, Slot: podSlot(leaving), Reason: "LeavingNode"}
+		return act(ActionEvacuate, from, leaving, "LeavingNode")
 	}
 	return Action{Kind: ActionNone}
 }
 
-// inSlot is the Pod object of a slot, stopping or not, or nil.
-func (g Group) inSlot(slot int) *corev1.Pod {
-	for _, pod := range g.Pods {
-		if podSlot(pod) == slot {
-			return pod
+// replaceLost picks a wanted slot whose disk is lost, while every other Pod
+// is settled, so disks are replaced one slot at a time and never while a
+// replaced slot's new Pod is still starting.
+func replaceLost(instance *v1alpha2.OpenSearchServerless, groups []Group, now time.Time, lost map[string]bool, inSlot func(Group, int) *corev1.Pod) (Action, bool) {
+	if len(lost) == 0 {
+		return Action{}, false
+	}
+	for _, g := range groups {
+		for s := 0; s < int(g.Spec.Replicas); s++ {
+			if !lost[SlotClaimName(instance, g.Role, g.Zone, s, v1alpha2.LocalCopiesVolumeName)] {
+				continue
+			}
+			pod := inSlot(g, s)
+			for _, other := range groups {
+				for _, p := range other.Pods {
+					if p != pod && (p.DeletionTimestamp != nil || !other.settled(p, now)) {
+						return Action{}, false
+					}
+				}
+			}
+			return Action{Kind: ActionReplaceDisk, Role: g.Role, Zone: g.Zone, Pod: pod, Slot: s, Reason: "Lost"}, true
 		}
 	}
-	return nil
-}
-
-// wanted is whether a Pod runs in one of the group's slots: a Pod past the
-// replicas, or one from before mode EBS, which has no slot, is not.
-func (g Group) wanted(pod *corev1.Pod) bool {
-	s := podSlot(pod)
-	return s != noSlot && s < int(g.Spec.Replicas)
+	return Action{}, false
 }

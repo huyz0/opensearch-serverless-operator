@@ -258,7 +258,7 @@ func (r *Reconciler) applyClusterSettings(ctx context.Context, instance *v1alpha
 		// The read-at-start settings are persisted: the Pods roll once onto
 		// them; storage.ebs.enabled follows once they have.
 		_, enabled := wanted["serverless.storage.ebs.enabled"]
-		instance.Status.Storage = &v1alpha2.StorageStatus{Mode: v1alpha2.StorageEBS, Enabled: enabled}
+		instance.Status.Storage = &v1alpha2.StorageStatus{Mode: v1alpha2.StorageEBS, Enabled: enabled, QuorumLogBytes: quorumLogBytes(instance)}
 	}
 	r.setCondition(instance, ConditionClusterSettings, metav1.ConditionTrue, "Applied",
 		fmt.Sprintf("%d settings persisted at generation %d", len(keys), instance.Generation))

@@ -356,6 +356,7 @@ type NodeSettings map[string]string
 type SecretSettings map[string]SecretKeyReference
 
 // Pool is the nodes of one role.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.localCopies) || has(self.localCopies)",message="a pool's localCopies cannot be removed: its disks cannot shrink"
 // +kubebuilder:validation:XValidation:rule="has(self.resources.requests) && 'cpu' in self.resources.requests && 'memory' in self.resources.requests && quantity(string(self.resources.requests['memory'])).compareTo(quantity('768Mi')) >= 0",message="resources must request CPU and at least 768Mi of memory"
 type Pool struct {
 	// Zones lists the pool's availability zones.

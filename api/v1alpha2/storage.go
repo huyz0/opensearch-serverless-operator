@@ -62,7 +62,8 @@ type LocalCopies struct {
 	// +required
 	Size resource.Quantity `json:"size"`
 	// QuorumLogSize is the part of each disk the node's quorum log replica
-	// may use. Default a quarter of the smallest pool disk, at most 64Gi.
+	// may use. Default a quarter of the smallest pool disk when the mode is
+	// first persisted, at most 64Gi, then kept (status.storage.quorumLogBytes).
 	// +optional
 	QuorumLogSize *resource.Quantity `json:"quorumLogSize,omitempty"`
 	// ReplaceLost replaces a slot's disk once Kubernetes reports it lost:
@@ -93,6 +94,11 @@ type StorageStatus struct {
 	// ebs indices may be created.
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
+	// QuorumLogBytes is the quorum log replica cap persisted with the mode,
+	// kept when spec.storage.localCopies.quorumLogSize is unset so a change
+	// of disk sizes does not move it.
+	// +optional
+	QuorumLogBytes int64 `json:"quorumLogBytes,omitempty"`
 }
 
 // StorageMode is the spec's storage mode, S3 when unset.

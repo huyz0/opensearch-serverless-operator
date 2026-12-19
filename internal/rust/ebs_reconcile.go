@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
 )
@@ -74,23 +75,12 @@ func (r *Reconciler) lostDisks(ctx context.Context, instance *v1alpha2.OpenSearc
 		if ready[slotPod] || claim.DeletionTimestamp != nil {
 			continue
 		}
-		if claim.Status.Phase == corev1.ClaimLost {
-			lost[claim.Name] = true
-			continue
-		}
-		if claim.Status.Phase != corev1.ClaimBound || claim.Spec.VolumeName == "" {
-			continue
-		}
-		var pv corev1.PersistentVolume
-		err := r.Direct.Get(ctx, client.ObjectKey{Name: claim.Spec.VolumeName}, &pv)
-		switch {
-		case apierrors.IsNotFound(err):
-			lost[claim.Name] = true
-		case apierrors.IsForbidden(err):
-			// Without read access to PersistentVolumes it cannot tell.
-			return lost, nil
-		case err != nil:
+		gone, err := r.claimLost(ctx, claim)
+		if err != nil {
 			return nil, err
+		}
+		if gone {
+			lost[claim.Name] = true
 		}
 	}
 	return lost, nil
@@ -142,6 +132,13 @@ func (r *Reconciler) ensureLocalCopies(ctx context.Context, instance *v1alpha2.O
 	}
 	if !ourLocalCopies(instance, &have) {
 		return nil, fmt.Errorf("PersistentVolumeClaim %s exists and is not a local-copy disk of instance %s", want.Name, instance.Name)
+	}
+	if have.Annotations[AnnotationReleased] == releasedLost {
+		// A lost disk is replaced, never mounted again: delete it and wait.
+		if err := r.deleteClaim(ctx, instance, have.Name); err != nil {
+			return nil, err
+		}
+		return nil, errClaimLeaving{want.Name}
 	}
 	patch := client.MergeFrom(have.DeepCopy())
 	changed := false
@@ -203,6 +200,15 @@ func (r *Reconciler) ebsAct(ctx context.Context, instance *v1alpha2.OpenSearchSe
 		}
 		return false, ctrl.Result{}, nil
 	case action.Kind == ActionDelete && action.Reason == reasonEvacuated:
+		// The node forgets a drain when it restarts and may hold copies
+		// again: ask once more, in this pass, before its disk is released.
+		if state, err := r.Node.Drain(ctx, podURL(action.Pod), admin, false); err != nil || !state.Drained {
+			if err := r.annotatePod(ctx, action.Pod, AnnotationEvacuation, evacuationRequested); err != nil {
+				return true, ctrl.Result{}, err
+			}
+			*action = Action{Kind: ActionEvacuate, Role: action.Role, Zone: action.Zone, Pod: action.Pod, Slot: action.Slot, Reason: "LeavingNode"}
+			return true, ctrl.Result{RequeueAfter: progressRequeue}, nil
+		}
 		return false, ctrl.Result{}, r.releaseDisk(ctx, instance, *action, releasedDrained)
 	case action.Kind == ActionDelete && action.Reason == reasonAbandoned:
 		return false, ctrl.Result{}, r.releaseDisk(ctx, instance, *action, releasedAbandoned)
@@ -236,7 +242,7 @@ func (r *Reconciler) healthy(ctx context.Context, instance *v1alpha2.OpenSearchS
 		if err != nil {
 			status = err.Error()
 		}
-		r.setCondition(instance, ConditionStorage, metav1.ConditionFalse, "WaitingForHealth", "the cluster is not green, so no node is taken away: "+status)
+		log.FromContext(ctx).Info("the cluster is not green, so no node is taken away", "health", status)
 		*action = Action{Kind: ActionWait, Role: action.Role, Zone: action.Zone, Reason: "WaitingForHealth"}
 		return false, nil
 	}
@@ -260,12 +266,12 @@ func (r *Reconciler) evacuate(ctx context.Context, instance *v1alpha2.OpenSearch
 	}
 	url := podURL(pod)
 	if url == "" {
-		r.setCondition(instance, ConditionStorage, metav1.ConditionFalse, "EvacuationBlocked", fmt.Sprintf("Pod %s has no IP to ask; annotate it %s=true to remove it without evacuating", pod.Name, AnnotationAbandon))
+		r.setCondition(instance, ConditionEvacuation, metav1.ConditionTrue, "EvacuationBlocked", fmt.Sprintf("Pod %s has no IP to ask; annotate it %s=true to remove it without evacuating", pod.Name, AnnotationAbandon))
 		return ctrl.Result{RequeueAfter: evacuationPoll}, nil
 	}
 	state, err := r.Node.Drain(ctx, url, admin, true)
 	if err != nil {
-		r.setCondition(instance, ConditionStorage, metav1.ConditionFalse, "EvacuationBlocked", fmt.Sprintf("Pod %s: %v; annotate it %s=true to remove it without evacuating", pod.Name, err, AnnotationAbandon))
+		r.setCondition(instance, ConditionEvacuation, metav1.ConditionTrue, "EvacuationBlocked", fmt.Sprintf("Pod %s: %v; annotate it %s=true to remove it without evacuating", pod.Name, err, AnnotationAbandon))
 		return ctrl.Result{RequeueAfter: evacuationPoll}, nil
 	}
 	if !state.Drained {
@@ -273,7 +279,7 @@ func (r *Reconciler) evacuate(ctx context.Context, instance *v1alpha2.OpenSearch
 		if waiting := state.WaitingFor(); waiting != "" {
 			msg += "; waiting: " + waiting
 		}
-		r.setCondition(instance, ConditionStorage, metav1.ConditionFalse, "Evacuating", msg)
+		r.setCondition(instance, ConditionEvacuation, metav1.ConditionTrue, "Evacuating", msg)
 		return ctrl.Result{RequeueAfter: evacuationPoll}, nil
 	}
 	if err := r.annotatePod(ctx, pod, AnnotationEvacuation, evacuationDrained); err != nil {
@@ -285,10 +291,29 @@ func (r *Reconciler) evacuate(ctx context.Context, instance *v1alpha2.OpenSearch
 // replaceDisk retires a slot whose disk is lost: it marks the claim
 // released, removes the slot's Pod, then the claim; the slot's next Pod
 // starts on a new disk under the same node name and copies back what it is
-// missing.
+// missing. The verdict comes from the cache, so the claim is read again and
+// must still be lost; the claim deleted is that one, by UID.
 func (r *Reconciler) replaceDisk(ctx context.Context, instance *v1alpha2.OpenSearchServerless, action Action) (ctrl.Result, error) {
-	if err := r.releaseDisk(ctx, instance, action, releasedLost); err != nil {
-		return ctrl.Result{}, err
+	name := SlotClaimName(instance, action.Role, action.Zone, action.Slot, v1alpha2.LocalCopiesVolumeName)
+	var claim corev1.PersistentVolumeClaim
+	if err := r.Direct.Get(ctx, client.ObjectKey{Namespace: instance.Namespace, Name: name}, &claim); err != nil {
+		return ctrl.Result{RequeueAfter: progressRequeue}, client.IgnoreNotFound(err)
+	}
+	if !ourLocalCopies(instance, &claim) {
+		return ctrl.Result{RequeueAfter: progressRequeue}, nil
+	}
+	if claim.DeletionTimestamp != nil {
+		// Deleted by an earlier pass that did not get to its finalizer.
+		return ctrl.Result{RequeueAfter: progressRequeue}, r.deleteClaim(ctx, instance, name)
+	}
+	if claim.Annotations[AnnotationReleased] != releasedLost {
+		lost, err := r.claimLost(ctx, &claim)
+		if err != nil || !lost {
+			return ctrl.Result{RequeueAfter: progressRequeue}, err
+		}
+		if err := r.releaseDisk(ctx, instance, action, releasedLost); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	if pod := action.Pod; pod != nil {
 		if pod.DeletionTimestamp == nil {
@@ -300,7 +325,27 @@ func (r *Reconciler) replaceDisk(ctx context.Context, instance *v1alpha2.OpenSea
 		}
 		return ctrl.Result{RequeueAfter: progressRequeue}, nil
 	}
-	return ctrl.Result{RequeueAfter: progressRequeue}, r.deleteClaim(ctx, instance, SlotClaimName(instance, action.Role, action.Zone, action.Slot, v1alpha2.LocalCopiesVolumeName))
+	return ctrl.Result{RequeueAfter: progressRequeue}, r.deleteClaim(ctx, instance, name)
+}
+
+// claimLost is whether a claim's disk is lost: the claim is in phase Lost,
+// or the PersistentVolume it is bound to is gone.
+func (r *Reconciler) claimLost(ctx context.Context, claim *corev1.PersistentVolumeClaim) (bool, error) {
+	if claim.Status.Phase == corev1.ClaimLost {
+		return true, nil
+	}
+	if claim.Status.Phase != corev1.ClaimBound || claim.Spec.VolumeName == "" {
+		return false, nil
+	}
+	var pv corev1.PersistentVolume
+	err := r.Direct.Get(ctx, client.ObjectKey{Name: claim.Spec.VolumeName}, &pv)
+	switch {
+	case apierrors.IsNotFound(err):
+		return true, nil
+	case apierrors.IsForbidden(err):
+		return false, nil
+	}
+	return false, err
 }
 
 // collectLocalCopies deletes released local-copy claims no Pod mounts and
@@ -320,10 +365,10 @@ func (r *Reconciler) collectLocalCopies(ctx context.Context, instance *v1alpha2.
 	}
 	for _, claim := range claims {
 		why := claim.Annotations[AnnotationReleased]
-		if why == "" || mounted[claim.Name] || claim.DeletionTimestamp != nil {
+		if why == "" || mounted[claim.Name] {
 			continue
 		}
-		if why != releasedLost && slotWanted(instance, claim) {
+		if why != releasedLost && claim.DeletionTimestamp == nil && slotWanted(instance, claim) {
 			continue
 		}
 		if err := r.deleteClaim(ctx, instance, claim.Name); err != nil {
@@ -346,8 +391,10 @@ func slotWanted(instance *v1alpha2.OpenSearchServerless, claim *corev1.Persisten
 	return slot < int(zone.Replicas)
 }
 
-// deleteClaim deletes a local-copy claim: the finalizer goes first, from a
-// fresh read, so only a claim still released is ever let go.
+// deleteClaim deletes a released local-copy claim. It is deleted first,
+// from a fresh read and only at that read's version, so a claim taken back
+// in between is never let go; the finalizer goes after, also when a
+// previous pass deleted it and failed to remove the finalizer.
 func (r *Reconciler) deleteClaim(ctx context.Context, instance *v1alpha2.OpenSearchServerless, name string) error {
 	var claim corev1.PersistentVolumeClaim
 	if err := r.Direct.Get(ctx, client.ObjectKey{Namespace: instance.Namespace, Name: name}, &claim); err != nil {
@@ -355,6 +402,19 @@ func (r *Reconciler) deleteClaim(ctx context.Context, instance *v1alpha2.OpenSea
 	}
 	if !ourLocalCopies(instance, &claim) || claim.Annotations[AnnotationReleased] == "" {
 		return nil
+	}
+	if claim.DeletionTimestamp == nil {
+		uid, version := claim.UID, claim.ResourceVersion
+		if err := r.Delete(ctx, &claim, client.Preconditions{UID: &uid, ResourceVersion: &version}); err != nil {
+			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		r.event(instance, corev1.EventTypeNormal, "DeletedVolume", fmt.Sprintf("deleted local-copy claim %s (%s)", name, claim.Annotations[AnnotationReleased]))
+		if err := r.Direct.Get(ctx, client.ObjectKey{Namespace: instance.Namespace, Name: name}, &claim); err != nil {
+			return client.IgnoreNotFound(err)
+		}
 	}
 	patch := client.MergeFromWithOptions(claim.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	var kept []string
@@ -364,17 +424,9 @@ func (r *Reconciler) deleteClaim(ctx context.Context, instance *v1alpha2.OpenSea
 		}
 	}
 	claim.Finalizers = kept
-	if err := r.Patch(ctx, &claim, patch); err != nil {
-		if apierrors.IsConflict(err) {
-			return nil
-		}
+	if err := r.Patch(ctx, &claim, patch); err != nil && !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) {
 		return err
 	}
-	uid := claim.UID
-	if err := r.Delete(ctx, &claim, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
-		return err
-	}
-	r.event(instance, corev1.EventTypeNormal, "DeletedVolume", fmt.Sprintf("deleted local-copy claim %s (%s)", name, claim.Annotations[AnnotationReleased]))
 	return nil
 }
 
@@ -388,16 +440,22 @@ func (r *Reconciler) annotatePod(ctx context.Context, pod *corev1.Pod, key, valu
 	return r.Patch(ctx, pod, patch)
 }
 
-// ConditionStorage reports storage mode EBS: whether ebs indices may be
-// created, and what holds a node's removal.
-const ConditionStorage = "StorageReady"
+// Mode EBS's conditions.
+const (
+	// ConditionStorage reports whether ebs indices may be created.
+	ConditionStorage = "StorageReady"
+	// ConditionEvacuation reports a node leaving for good: True while one
+	// copies what it holds to the others or is blocked doing so.
+	ConditionEvacuation = "Evacuation"
+)
 
-// storageCondition sets ConditionStorage from the persisted mode, before
-// an evacuation or the health gate says more.
+// storageCondition sets ConditionStorage from the persisted mode, and
+// ConditionEvacuation to idle until an evacuation this pass says more.
 func (r *Reconciler) storageCondition(instance *v1alpha2.OpenSearchServerless) {
 	if !instance.Spec.EBS() {
 		return
 	}
+	r.setCondition(instance, ConditionEvacuation, metav1.ConditionFalse, "Idle", "no node is leaving")
 	switch s := instance.Status.Storage; {
 	case s != nil && s.Enabled:
 		r.setCondition(instance, ConditionStorage, metav1.ConditionTrue, "Enabled", "every node keeps a local-copy disk; ebs indices may be created")

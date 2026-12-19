@@ -68,7 +68,7 @@ The instance's own Pods always reach every port of each other, and the operator'
 | `mode` | `S3` (default) or `EBS` | Can change from S3 to EBS, not back. EBS needs nodes in at least 3 zones and refuses `pageCache`. |
 | `localCopies.storageClassName` | string | The disks' class, which must bind `WaitForFirstConsumer`. Unset, the cluster's default. Cannot change. |
 | `localCopies.size` | quantity, required in EBS | Each node's disk, at least 10Gi. Can grow, not shrink. |
-| `localCopies.quorumLogSize` | quantity | The quorum log replica's share. Default a quarter of the smallest disk, at most 64Gi. Cannot change. |
+| `localCopies.quorumLogSize` | quantity | The quorum log replica's share. Default a quarter of the smallest disk, at most 64Gi, fixed when the mode is first persisted (`status.storage.quorumLogBytes`). Cannot change. |
 | `localCopies.replaceLost` | boolean, default true | Start a slot on a new disk once its claim is `Lost` or its PersistentVolume is gone. |
 
 ### FileMount
@@ -106,7 +106,7 @@ The instance's own Pods always reach every port of each other, and the operator'
 |---|---|---|
 | `name` | string, required | The exact `topology.kubernetes.io/zone` value: letters, digits, `-`, `_`, `.`, up to 63 characters. |
 | `replicas` | integer, 0 to 1000, required | Node Pods in the zone. |
-| `minServing` | integer, default 0 | The zone's floor, 0 to `replicas`. Also the zonal PDB's `minAvailable`. |
+| `minServing` | integer, default 0 | The zone's floor, 0 to `replicas`. Also the zonal PDB's `minAvailable`. In storage mode EBS it must be below `replicas`, since a roll restarts Pods in place, and one instance-wide PDB with `maxUnavailable: 1` replaces the zonal ones. |
 
 ## status
 
@@ -118,9 +118,9 @@ The instance's own Pods always reach every port of each other, and the operator'
 | `ingest`, `search` | `revision`, the pool's: the hash of everything fixed when one of its Pods starts, and Pods with another are rolled; `summary`, ready/desired as `kubectl get` prints it; `desired`, `ready`, `updated`, and the same per zone. |
 | `clusterSettings` | `generation` and `hash` last applied, and the owned `keys` (up to 512). |
 | `membership` | `kubernetes` once that provider's settings are persisted. |
-| `storage` | `mode: EBS` once the mode's read-at-start settings are persisted; `enabled` once `serverless.storage.ebs.enabled` is. |
+| `storage` | `mode: EBS` once the mode's read-at-start settings are persisted; `enabled` once `serverless.storage.ebs.enabled` is, and kept from then on; `quorumLogBytes`, the quorum log cap persisted with the mode. |
 | `store.prefix` | The key prefix in use, recorded on the first pass. Write it down before deleting an instance whose data a new one may need. |
-| `conditions` | `Ready`, `Progressing`, `Degraded`, `ClusterSettingsApplied`, and `StorageReady` in mode EBS. See [Status and conditions](../guides/status.md). |
+| `conditions` | `Ready`, `Progressing`, `Degraded`, `ClusterSettingsApplied`, and `StorageReady` and `Evacuation` in mode EBS. See [Status and conditions](../guides/status.md). |
 
 ## Printed columns
 
