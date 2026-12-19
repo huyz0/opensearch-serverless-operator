@@ -69,7 +69,7 @@ The same file is [`config/rust/instance.example.yaml`](https://github.com/huyz0/
 kubectl -n oss-system get oss demo -w
 ```
 
-`Ready` turns `True` when every zone has its replicas ready at the current revision. Until then the `Reason` column names the step the operator is on; [Status and conditions](guides/status.md) explains each one.
+`Ready` turns `True` when every zone has its replicas ready at the current revision. Until then the `Step` column names what the operator is doing, and `Ingest` and `Search` count ready Pods; [Status and conditions](guides/status.md) explains each one.
 
 ## 5. Write and search
 

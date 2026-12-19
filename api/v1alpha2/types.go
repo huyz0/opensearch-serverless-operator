@@ -408,6 +408,9 @@ type ZoneStatus struct {
 
 // PoolStatus counts one pool's Pods.
 type PoolStatus struct {
+	// Summary is Ready/Desired, as kubectl get shows it.
+	// +optional
+	Summary string `json:"summary,omitempty"`
 	// Desired is the sum of the zones' replicas.
 	Desired int32 `json:"desired"`
 	// Ready counts live Pods that are Ready.
@@ -490,7 +493,9 @@ type OpenSearchServerlessStatus struct {
 // +kubebuilder:resource:scope=Namespaced,shortName=oss
 // +kubebuilder:storageversion
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
-// +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].reason"
+// +kubebuilder:printcolumn:name="Step",type=string,JSONPath=".status.conditions[?(@.type=='Progressing')].reason"
+// +kubebuilder:printcolumn:name="Ingest",type=string,JSONPath=".status.ingest.summary"
+// +kubebuilder:printcolumn:name="Search",type=string,JSONPath=".status.search.summary"
 // +kubebuilder:printcolumn:name="Revision",type=string,JSONPath=".status.revision",priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 type OpenSearchServerless struct {

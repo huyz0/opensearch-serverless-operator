@@ -20,8 +20,14 @@ spec:
     - jsonPath: .status.conditions[?(@.type=='Ready')].status
       name: Ready
       type: string
-    - jsonPath: .status.conditions[?(@.type=='Ready')].reason
-      name: Reason
+    - jsonPath: .status.conditions[?(@.type=='Progressing')].reason
+      name: Step
+      type: string
+    - jsonPath: .status.ingest.summary
+      name: Ingest
+      type: string
+    - jsonPath: .status.search.summary
+      name: Search
       type: string
     - jsonPath: .status.revision
       name: Revision
@@ -981,6 +987,9 @@ spec:
                     description: Ready counts live Pods that are Ready.
                     format: int32
                     type: integer
+                  summary:
+                    description: Summary is Ready/Desired, as kubectl get shows it.
+                    type: string
                   updated:
                     description: Updated counts live Pods at the current revision.
                     format: int32
@@ -1049,6 +1058,9 @@ spec:
                     description: Ready counts live Pods that are Ready.
                     format: int32
                     type: integer
+                  summary:
+                    description: Summary is Ready/Desired, as kubectl get shows it.
+                    type: string
                   updated:
                     description: Updated counts live Pods at the current revision.
                     format: int32

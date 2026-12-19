@@ -34,7 +34,7 @@ For each Pod it replaces, the operator:
 1. Creates one surge Pod at the new revision in the same zone (`CreateRolloutSurge`).
 2. Waits until that Pod has been Ready for `minReadySeconds`, 30 s by default, which covers the node's slow-start ramp (`WaitWaitingForPodToSettle`).
 3. Deletes an old-revision Pod, one that is not serving if there is one and otherwise the oldest, if the zone stays at or above `minServing` without it (`DeleteRolloutRetire`; otherwise `WaitWaitingForFloor`).
-4. Waits for that Pod's drain to finish before the zone's next step (`WaitWaitingForDrain`).
+4. Waits for that Pod's drain to finish before the zone's next step (`WaitingForDrain`).
 
 The names in brackets are the `Progressing` condition's reasons, so `kubectl get oss` shows exactly which step a rollout is on.
 
