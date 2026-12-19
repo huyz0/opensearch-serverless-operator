@@ -9,6 +9,7 @@ These pages are for looking things up. The API reference is written from `api/v1
 | [Install manifests](reference/install.md) | `config/rust/README.md` |
 | [Node image](reference/node-image.md) | `runtime/README.md`: what the node image must contain |
 | [Design: the Rust-only operator](reference/design.md) | `docs/design/rust-only.md`: rules, decisions and their reviews, open follow-ups |
+| [Glossary](reference/glossary.md) | the terms the site and the node's logs use |
 | [Support](support.md) | tested Kubernetes versions, stores and node versions |
 
 Back to the [overview](introduction.md).

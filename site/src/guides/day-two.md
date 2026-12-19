@@ -10,7 +10,15 @@ Set `spec.image` to the new digest. The fleet rolls as described in [Revisions a
 
 Upgrade the node image first, then the operator. The operator's startup and liveness probes run `oss-rust-drain live`, and a helper from before that command existed fails both: new Pods would never become Ready. The rollout would wait and the old Pods would keep serving, but nothing would progress. Build the helper (`cmd/rust-drain`) from the same commit as the operator.
 
-To upgrade the operator itself, set the Deployment's image. It keeps no state but the instance status, so it picks up any rollout where the last one left it. A new operator that changes the Pod it renders makes a new revision, so expect one rollout of every instance after an operator upgrade.
+To upgrade the operator itself from a release, apply the new release's `install.yaml`, which updates the CRD and the Deployment's image together; with your own images, apply the CRD from `config/generated-v1alpha2/` first, then set the Deployment's image. It keeps no state but the instance status, so it picks up any rollout where the last one left it. A new operator that changes the Pod it renders makes a new revision, so expect one rollout of every instance after an operator upgrade.
+
+## Roll back
+
+Rolling back has not been tested. Treat a node upgrade as forward-only unless its release notes say otherwise, and test each upgrade on a non-production instance that shares nothing with production.
+
+- **The node.** Setting `spec.image` back to the previous digest rolls the fleet the same way an upgrade does. It is safe only if the newer node has not yet written anything the older one cannot read. A node refuses a blob of a format version it does not know, and at least one node change (the security journal migration) cannot be undone, so the older node may refuse to open shards the newer one wrote. Roll back soon, to the image you just left, and never across several releases.
+- **The operator.** Applying the previous release's `install.yaml` puts back its Deployment and CRD. The operator keeps no state, but an older operator may render a different Pod and roll every instance once. An older CRD prunes the fields it does not know from stored instances, so remove any new field you used before you roll the operator back.
+- **A setting.** Put the old value back in `clusterSettings` (nothing restarts) or `nodeSettings` (the pool rolls).
 
 ## Scale
 
@@ -28,5 +36,7 @@ Always rotate by name: create a new immutable Secret and point the spec at it. T
 ## Delete
 
 `kubectl delete oss <name>` removes the Pods, Services, disruption budgets, ConfigMaps and, with Kubernetes membership, the node ServiceAccount, Role and RoleBinding. It never touches the bucket or your Secrets. The data stays under `<instance-uid>/` in the bucket until you remove it.
+
+A deleted instance cannot be brought back onto its data: an instance created again, even under the same name, gets a new UID and starts with an empty prefix. Deleting the namespace deletes the instance too. See [Protect the data](data-safety.md) for how to guard against it.
 
 Back to [Operations](../operations.md).

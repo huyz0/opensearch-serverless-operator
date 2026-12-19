@@ -7,13 +7,16 @@
 - [Get started](get-started.md)
   - [Try it on kind with RustFS](guides/local-cluster.md)
   - [Features](features.md)
+  - [Coming from OpenSearch](learn/coming-from-opensearch.md)
 
 # How it works
 
 - [Architecture](architecture.md)
+  - [Writes, reads and the bucket](learn/data-path.md)
   - [Pools, zones and floors](learn/pools-and-zones.md)
   - [Revisions and rollouts](learn/rollouts.md)
   - [Probes, drain and Pod shape](learn/node-pods.md)
+  - [Security model](learn/security-model.md)
 
 # Configure
 
@@ -25,6 +28,8 @@
   - [Listeners](guides/edge.md)
   - [Kubernetes membership](guides/membership.md)
   - [Plugins](guides/plugins.md)
+  - [Capacity, limits and scaling](guides/capacity.md)
+  - [Connect clients](guides/clients.md)
 
 # Operate
 
@@ -32,6 +37,9 @@
   - [Status and conditions](guides/status.md)
   - [Failure handling](guides/failures.md)
   - [Upgrade, scale, rotate and delete](guides/day-two.md)
+  - [Protect the data](guides/data-safety.md)
+  - [Monitoring and alerts](guides/monitoring.md)
+  - [Troubleshooting](guides/troubleshooting.md)
 
 # Reference
 
@@ -41,6 +49,7 @@
   - [Install manifests](reference/install.md)
   - [Node image](reference/node-image.md)
   - [Design: the Rust-only operator](reference/design.md)
+  - [Glossary](reference/glossary.md)
   - [Support](support.md)
 
 # Build and contribute

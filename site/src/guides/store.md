@@ -37,6 +37,6 @@ To rotate keys, create a new Secret under a new name and point `credentialsSecre
 
 ## When an instance is deleted
 
-Deleting the instance removes its Pods, Services, disruption budgets, ConfigMaps and membership access objects. The `<instance-uid>/` prefix stays in the bucket; removing it is the platform's job.
+Deleting the instance removes its Pods, Services, disruption budgets, ConfigMaps and membership access objects. The `<instance-uid>/` prefix stays in the bucket; removing it is the platform's job. A new instance cannot use it: the prefix comes from the UID, and a recreated instance gets a new one. [Protect the data](data-safety.md) covers guarding instances against deletion and protecting the bucket.
 
 Back to [Configure an instance](../configure.md).

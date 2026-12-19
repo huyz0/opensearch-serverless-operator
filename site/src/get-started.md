@@ -93,5 +93,8 @@ curl 'http://demo-search.oss-system.svc:9200/docs/_search?q=a:hello'
 ## Next steps
 
 - [Configure the instance](configure.md): settings, security, TLS and the other listeners.
+- [Connect clients](guides/clients.md) from inside and outside the cluster.
+- Read [Coming from OpenSearch](learn/coming-from-opensearch.md) for how this differs from the OpenSearch you know.
+- Before you keep real data in it, read [Protect the data](guides/data-safety.md).
 - [Learn how rollouts work](learn/rollouts.md) before you change the image on a busy instance.
 - Go back to the [overview](introduction.md).
