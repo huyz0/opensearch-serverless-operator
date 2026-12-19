@@ -93,6 +93,7 @@ spec:
   ingest:
     resources: {...}                             # CPU and >= 768Mi memory requested
     pageCache: {size: 4Gi}                       # emptyDir sizeLimit and page_cache_bytes
+    #  volume: {type: Persistent, storageClassName: gp3}  # or Ephemeral; see Page cache volumes
     nodeSettings: {}                             # per-pool overrides
     zones: [{name: us-east-1a, replicas: 2, minServing: 1}]
     nodeSelector: {}
@@ -605,3 +606,16 @@ on the same bucket dial 9300 and would be cut off silently on an operator
 upgrade, and no CNI measurement shows the default winning. Turning
 `networkPolicy: {}` on by default waits for a kind test that refuses an
 outside Pod on 9300.
+
+## Page cache volumes
+
+In S3 mode nodes stay cattle, but without local NVMe a replaced search Pod starts with a cold page cache and fetches its working set again. `pageCache.volume` (2026-12-19) lets a pool keep a network disk per Pod slot, so a replaced Pod reattaches it warm. EBS-mode support (stable per-node volumes for local copies and the state role) builds on the same slots and waits for feature/ebs-mode to merge.
+
+- **Types.** `EmptyDir` (default, unchanged), `Ephemeral` (a generic ephemeral volume of a class, for local NVMe provisioners) and `Persistent` (a `ReadWriteOncePod` claim per role, zone and slot). Claimed types need a `WaitForFirstConsumer` class, checked before each create (`StorageClassNotZonal`; skipped without StorageClass read access).
+- **Stable node id.** Placement is rendezvous hashing over node ids and node.name is the Pod name, so a disk is only warm for the node id that filled it. `Persistent` Pods are named `<instance>-<role>-<zone hash>-<slot>`; the lowest slot no Pod object holds (terminating and lost Pods included) is taken. Both design reviews named this the prerequisite.
+- **Node side.** The operator sets `serverless.node.page_cache_keep: "true"` (node-local, opensearch-serverless PR 2100). A clean stop saves the tier's index after the node retires and releases its lease; the next start loads it when store, base, branch and key layout match, checks each page's CRC-32 on first read, and keeps only keys that name their blob. A crash starts empty. Tier at `/var/lib/serverless/cache/pages`, under the mount, with `fsGroupChangePolicy: OnRootMismatch`.
+- **Slots and claims.** Slots `0..replicas` keep claims (the spare is where each roll's first surge goes); scale-down removes the highest slot; claims of surplus slots, removed zones or roles, or a pool no longer `Persistent` are deleted once no Pod mounts them (decided from a direct Pod read). A zone with zero replicas keeps none. A claim of another class or access mode is deleted and made again. A slot whose Pod waits two minutes unschedulable with a volume node affinity conflict gets new claims (`ReleasedStrandedVolume`). Grown claims are patched and the slot's Pod waits for the controller expansion (`WaitingForVolumeExpansion`); a refused patch stalls with `VolumeExpansionFailed`. CEL refuses shrinking and changing the class of a `Persistent` cache.
+- **Claims per slot are a list** (`SlotClaims`), so EBS mode can add its local-copy volume to the same slots.
+- **Measured** (k3s, local-path, S3 emulator, provisional): after a roll the slot's new Pod loaded 232 saved pages and served the same five searches with 0 bytes fetched from the store, against 3.7 MB cold.
+- **Open:** checkpoints so a crash keeps warmth; skipping the slow-start ramp for a warm node; measuring gp3 and pd-balanced against S3 before recommending sizes; a force-deleted Pod's slot is reused while its old process may still run (the node's lease refuses a duplicate id while the old lease lives).
+

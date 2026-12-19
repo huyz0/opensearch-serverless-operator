@@ -24,6 +24,7 @@
   - [Store and credentials](guides/store.md)
   - [Node and cluster settings](guides/settings.md)
   - [Resources and placement](guides/placement.md)
+  - [Keep page caches across restarts](guides/cache-volumes.md)
   - [Security](guides/security.md)
   - [Listeners](guides/edge.md)
   - [Kubernetes membership](guides/membership.md)

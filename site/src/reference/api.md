@@ -80,7 +80,9 @@ The instance's own Pods always reach every port of each other, and the operator'
 |---|---|---|
 | `zones` | list of [Zone](#zone), 1 to 16, required | Keyed by `name`. |
 | `resources` | ResourceRequirements, required | Must request CPU and at least 768Mi of memory. The node's memory budget is 75% of the request. |
-| `pageCache.size` | quantity | Disk page-cache tier, on the Pod's `data` volume. Default 1Gi, at least 1Mi. |
+| `pageCache.size` | quantity | Disk page-cache tier. Default 1Gi, at least 1Mi. With a `Persistent` volume it can grow but not shrink. |
+| `pageCache.volume.type` | `EmptyDir`, `Ephemeral` or `Persistent` | Where the tier lives: the Pod's `data` volume (default), a generic ephemeral volume, or a claim per slot kept across Pods. See [Keep page caches across restarts](../guides/cache-volumes.md). |
+| `pageCache.volume.storageClassName` | string | Class of `Ephemeral` and `Persistent` volumes, which must bind `WaitForFirstConsumer`; unset, the cluster's default. A `Persistent` cache keeps it. |
 | `nodeSettings` | map | Layered over the instance's `nodeSettings`. |
 | `minReadySeconds` | integer, 0 to 3600 | Default 30. |
 | `nodeSelector` | map | Added to the zone affinity. |

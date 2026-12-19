@@ -33,7 +33,7 @@ The writer's log is trimmed only behind a published commit, so at every moment e
 
 1. The client's request reaches any Pod behind `<name>-search`. That node runs the search over each shard of the target indices, on itself or on the shard's readers, and merges the answers.
 2. A reader with the shard open answers from its page cache and the pushed records. A reader without it reads the shard's registers from the bucket, then the byte ranges the query needs in one parallel batch, then keeps them in its page cache.
-3. The page cache lives on the Pod's `data` volume, sized by `pageCache.size`, and is lost when the Pod goes. A replacement Pod starts cold and warms on its first searches; the node's slow-start ramp holds back how much traffic a new reader takes while it warms.
+3. The page cache lives on the Pod's `data` volume, sized by `pageCache.size`, and is lost when the Pod goes, unless the pool keeps a disk per slot ([Keep page caches across restarts](../guides/cache-volumes.md)). A replacement Pod otherwise starts cold and warms on its first searches; the node's slow-start ramp holds back how much traffic a new reader takes while it warms.
 
 ## What a node failure does
 
