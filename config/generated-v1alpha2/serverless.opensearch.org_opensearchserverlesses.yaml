@@ -996,7 +996,7 @@ spec:
                     description: Summary is Ready/Desired, as kubectl get shows it.
                     type: string
                   updated:
-                    description: Updated counts live Pods at the current revision.
+                    description: Updated counts live Pods at their pool's revision.
                     format: int32
                     type: integer
                   zones:
@@ -1016,7 +1016,7 @@ spec:
                           format: int32
                           type: integer
                         updated:
-                          description: Updated counts live Pods at the current revision.
+                          description: Updated counts live Pods at their pool's revision.
                           format: int32
                           type: integer
                       required:
@@ -1071,7 +1071,7 @@ spec:
                     description: Summary is Ready/Desired, as kubectl get shows it.
                     type: string
                   updated:
-                    description: Updated counts live Pods at the current revision.
+                    description: Updated counts live Pods at their pool's revision.
                     format: int32
                     type: integer
                   zones:
@@ -1091,7 +1091,7 @@ spec:
                           format: int32
                           type: integer
                         updated:
-                          description: Updated counts live Pods at the current revision.
+                          description: Updated counts live Pods at their pool's revision.
                           format: int32
                           type: integer
                       required:

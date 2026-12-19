@@ -1093,8 +1093,26 @@ func TestReconcileRollsOnlyThePoolThatChanged(t *testing.T) {
 			t.Fatalf("Pod %s at %s, want its pool's %s", p.Name, p.Labels[LabelRevision], got.Status.PoolStatus(role).Revision)
 		}
 	}
-	var cm corev1.ConfigMap
-	if err := k.c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: ConfigMapName(got, v1alpha2.RoleIngest, got.Status.Ingest.Revision)}, &cm); err != nil {
-		t.Fatalf("ingest ConfigMap: %v", err)
+	// The old search file is collected; each pool keeps its current one.
+	var cms corev1.ConfigMapList
+	if err := k.c.List(context.Background(), &cms, client.InNamespace("default")); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{
+		ConfigMapName(got, v1alpha2.RoleIngest, got.Status.Ingest.Revision): true,
+		ConfigMapName(got, v1alpha2.RoleSearch, got.Status.Search.Revision): true,
+	}
+	rendered := 0
+	for _, cm := range cms.Items {
+		if _, ok := cm.Data["opensearch.yml"]; !ok {
+			continue
+		}
+		rendered++
+		if !want[cm.Name] {
+			t.Fatalf("ConfigMap %s kept after the roll; want only %v", cm.Name, want)
+		}
+	}
+	if rendered != 2 {
+		t.Fatalf("%d rendered ConfigMaps, want one per pool", rendered)
 	}
 }

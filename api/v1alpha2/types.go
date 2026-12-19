@@ -402,7 +402,7 @@ type ZoneStatus struct {
 	Desired int32 `json:"desired"`
 	// Ready counts live Pods that are Ready.
 	Ready int32 `json:"ready"`
-	// Updated counts live Pods at the current revision.
+	// Updated counts live Pods at their pool's revision.
 	Updated int32 `json:"updated"`
 }
 
@@ -419,7 +419,7 @@ type PoolStatus struct {
 	Desired int32 `json:"desired"`
 	// Ready counts live Pods that are Ready.
 	Ready int32 `json:"ready"`
-	// Updated counts live Pods at the current revision.
+	// Updated counts live Pods at their pool's revision.
 	Updated int32 `json:"updated"`
 	// Zones counts each zone's Pods.
 	// +optional
