@@ -150,6 +150,9 @@ func PDBs(instance *v1alpha2.OpenSearchServerless) []*policyv1.PodDisruptionBudg
 			})
 		}
 	}
+	if instance.Spec.EBS() {
+		pdbs = append(pdbs, ebsPDB(instance))
+	}
 	return pdbs
 }
 

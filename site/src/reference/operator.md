@@ -27,7 +27,7 @@ A namespaced Role in [`config/rust/rbac.yaml`](https://github.com/huyz0/opensear
 | `opensearchserverlesses` | get, list, watch | the instances |
 | `opensearchserverlesses/status` | get, update, patch | the status |
 | `opensearchserverlesses/finalizers` | update | owner references |
-| `pods` | get, list, watch, create, delete | node Pods |
+| `pods` | get, list, watch, create, patch, delete | node Pods; patch records an evacuation in storage mode EBS |
 | `configmaps`, `services`, `poddisruptionbudgets` | get, list, watch, create, update, delete | rendered objects |
 | `networkpolicies` | get, list, watch, create, update, delete | the policy `spec.networkPolicy` asks for |
 | `serviceaccounts` | get, create | node identity for Kubernetes membership |
@@ -36,6 +36,7 @@ A namespaced Role in [`config/rust/rbac.yaml`](https://github.com/huyz0/opensear
 | `endpointslices` | get, list, watch | granted on to the node's Role |
 | `persistentvolumeclaims` | get, list, watch, create, patch, delete | the claims of a `Persistent` page cache: made per slot, grown, deleted when unheld and surplus |
 | `secrets` | get | the pinned Secrets, read directly |
+| `persistentvolumes` (ClusterRole) | get | storage mode EBS: whether a slot's disk is gone. Optional; without it only a `Lost` claim counts |
 | `events` | create, patch | events |
 | `leases` | get, create, update | leader election |
 

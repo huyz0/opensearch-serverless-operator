@@ -23,7 +23,8 @@ rules:
   # changes; its labels are restored if someone removes them.
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, list, watch, create, delete]
+    # patch: storage mode EBS records an evacuation on the leaving Pod.
+    verbs: [get, list, watch, create, patch, delete]
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [get, list, watch, create, update, delete]
@@ -96,6 +97,11 @@ rules:
   - apiGroups: [storage.k8s.io]
     resources: [storageclasses]
     verbs: [get, list]
+  # Storage mode EBS replaces a slot's disk only once its claim is Lost or
+  # its PersistentVolume is gone. Optional: without it only Lost counts.
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

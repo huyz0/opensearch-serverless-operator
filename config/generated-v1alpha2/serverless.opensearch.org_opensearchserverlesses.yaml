@@ -249,6 +249,26 @@ spec:
                 description: Ingest is the pool of ingest nodes, which own the write
                   logs.
                 properties:
+                  localCopies:
+                    description: LocalCopies sets this pool's own local-copy disk
+                      size in mode EBS.
+                    properties:
+                      size:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: Size is this pool's disk size instead of spec.storage.localCopies.size.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                    type: object
+                    x-kubernetes-validations:
+                    - message: localCopies.size is at least 10Gi
+                      rule: '!has(self.size) || quantity(string(self.size)).compareTo(quantity(''10Gi''))
+                        >= 0'
+                    - message: a pool's localCopies.size can grow but not shrink or
+                        be removed
+                      rule: '!has(oldSelf.size) || (has(self.size) && quantity(string(self.size)).compareTo(quantity(string(oldSelf.size)))
+                        >= 0)'
                   minReadySeconds:
                     description: |-
                       MinReadySeconds is how long a new Pod must stay Ready before it counts
@@ -298,7 +318,9 @@ spec:
                         '-' and '.'
                       rule: self.all(k, size(k) <= 255 && k.matches('^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$'))
                   pageCache:
-                    description: PageCache sizes the node's disk page-cache tier.
+                    description: |-
+                      PageCache sizes the node's disk page-cache tier. Not in mode EBS: the
+                      local-copy disk takes its place.
                     properties:
                       size:
                         anyOf:
@@ -884,6 +906,26 @@ spec:
                   Search is the pool of search nodes. A working instance needs both
                   pools; one alone is accepted for tests.
                 properties:
+                  localCopies:
+                    description: LocalCopies sets this pool's own local-copy disk
+                      size in mode EBS.
+                    properties:
+                      size:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: Size is this pool's disk size instead of spec.storage.localCopies.size.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                    type: object
+                    x-kubernetes-validations:
+                    - message: localCopies.size is at least 10Gi
+                      rule: '!has(self.size) || quantity(string(self.size)).compareTo(quantity(''10Gi''))
+                        >= 0'
+                    - message: a pool's localCopies.size can grow but not shrink or
+                        be removed
+                      rule: '!has(oldSelf.size) || (has(self.size) && quantity(string(self.size)).compareTo(quantity(string(oldSelf.size)))
+                        >= 0)'
                   minReadySeconds:
                     description: |-
                       MinReadySeconds is how long a new Pod must stay Ready before it counts
@@ -933,7 +975,9 @@ spec:
                         '-' and '.'
                       rule: self.all(k, size(k) <= 255 && k.matches('^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$'))
                   pageCache:
-                    description: PageCache sizes the node's disk page-cache tier.
+                    description: |-
+                      PageCache sizes the node's disk page-cache tier. Not in mode EBS: the
+                      local-copy disk takes its place.
                     properties:
                       size:
                         anyOf:
@@ -1209,6 +1253,87 @@ spec:
                 required:
                 - adminSecretRef
                 type: object
+              storage:
+                description: |-
+                  Storage says where nodes keep what they hold: S3 (the default) or
+                  EBS, a disk per node kept across restarts.
+                properties:
+                  localCopies:
+                    description: LocalCopies is each node's disk in mode EBS.
+                    properties:
+                      quorumLogSize:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: |-
+                          QuorumLogSize is the part of each disk the node's quorum log replica
+                          may use. Default a quarter of the smallest pool disk, at most 64Gi.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      replaceLost:
+                        description: |-
+                          ReplaceLost replaces a slot's disk once Kubernetes reports it lost:
+                          its claim is in phase Lost or its PersistentVolume is gone. The slot's
+                          next Pod starts on an empty disk under the same node name and copies
+                          back what the lost disk held. Only those two signals count; a disk
+                          that fails to attach is waited for. One slot at a time. Default true.
+                        type: boolean
+                      size:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: |-
+                          Size is each disk's size; a pool may set its own. It can grow, where
+                          the class allows expansion, but not shrink.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      storageClassName:
+                        description: |-
+                          StorageClassName names the disks' class. Unset, the cluster's default
+                          class. It must bind WaitForFirstConsumer. Use reclaimPolicy Retain:
+                          a disk deleted by mistake is then still there to bind again.
+                        maxLength: 253
+                        type: string
+                    required:
+                    - size
+                    type: object
+                    x-kubernetes-validations:
+                    - message: localCopies.size is at least 10Gi
+                      rule: quantity(string(self.size)).compareTo(quantity('10Gi'))
+                        >= 0
+                    - message: localCopies.quorumLogSize is at least 1Gi
+                      rule: '!has(self.quorumLogSize) || quantity(string(self.quorumLogSize)).compareTo(quantity(''1Gi''))
+                        >= 0'
+                    - message: localCopies.quorumLogSize must be less than size
+                      rule: '!has(self.quorumLogSize) || quantity(string(self.quorumLogSize)).isLessThan(quantity(string(self.size)))'
+                    - message: 'localCopies.size can grow but not shrink: its disks
+                        cannot'
+                      rule: quantity(string(self.size)).compareTo(quantity(string(oldSelf.size)))
+                        >= 0
+                    - message: 'localCopies.storageClassName cannot change: the disks
+                        hold the only copies of ebs indices'
+                      rule: has(self.storageClassName) == has(oldSelf.storageClassName)
+                        && (!has(self.storageClassName) || self.storageClassName ==
+                        oldSelf.storageClassName)
+                    - message: localCopies.quorumLogSize cannot change
+                      rule: has(self.quorumLogSize) == has(oldSelf.quorumLogSize)
+                        && (!has(self.quorumLogSize) || quantity(string(self.quorumLogSize)).compareTo(quantity(string(oldSelf.quorumLogSize)))
+                        == 0)
+                  mode:
+                    default: S3
+                    description: |-
+                      Mode is S3 (the default) or EBS. It can change from S3 to EBS, not
+                      back: an ebs index's only copies are on the node disks.
+                    enum:
+                    - S3
+                    - EBS
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: mode EBS needs localCopies
+                  rule: self.mode != 'EBS' || has(self.localCopies)
+                - message: localCopies is for mode EBS
+                  rule: self.mode == 'EBS' || !has(self.localCopies)
               store:
                 description: Store is the instance's durable store.
                 properties:
@@ -1278,6 +1403,17 @@ spec:
             - store
             type: object
             x-kubernetes-validations:
+            - message: 'storage.mode cannot change from EBS back to S3: an ebs index''s
+                only copies are on the node disks'
+              rule: '!has(oldSelf.storage) || oldSelf.storage.mode != ''EBS'' || (has(self.storage)
+                && self.storage.mode == ''EBS'')'
+            - message: 'pageCache is not used in storage mode EBS: the local-copy
+                disk takes its place'
+              rule: '!has(self.storage) || self.storage.mode != ''EBS'' || ((!has(self.ingest)
+                || !has(self.ingest.pageCache)) && (!has(self.search) || !has(self.search.pageCache)))'
+            - message: a pool's localCopies is for storage mode EBS
+              rule: (has(self.storage) && self.storage.mode == 'EBS') || ((!has(self.ingest)
+                || !has(self.ingest.localCopies)) && (!has(self.search) || !has(self.search.localCopies)))
             - message: at least one of ingest and search is required
               rule: has(self.ingest) || has(self.search)
             - message: a key is either a node setting or a secret setting, not both
@@ -1509,6 +1645,21 @@ spec:
                 - desired
                 - ready
                 - updated
+                type: object
+              storage:
+                description: Storage is the storage mode the cluster settings are
+                  persisted for.
+                properties:
+                  enabled:
+                    description: |-
+                      Enabled is whether serverless.storage.ebs.enabled is persisted, so
+                      ebs indices may be created.
+                    type: boolean
+                  mode:
+                    description: |-
+                      Mode is the mode whose cluster settings are persisted; the Pods roll
+                      once when it changes.
+                    type: string
                 type: object
               store:
                 description: |-

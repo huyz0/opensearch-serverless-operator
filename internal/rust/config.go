@@ -100,6 +100,9 @@ func Validate(instance *v1alpha2.OpenSearchServerless) error {
 	if err := validateNetworkPolicy(spec.NetworkPolicy); err != nil {
 		return err
 	}
+	if err := validateEBS(instance); err != nil {
+		return err
+	}
 	// The API server allows setting the prefix once on a running instance;
 	// only the prefix already in use keeps the running nodes on their data.
 	if store := instance.Status.Store; store != nil && store.Prefix != "" && StorePrefix(instance) != store.Prefix {
@@ -135,7 +138,7 @@ func Validate(instance *v1alpha2.OpenSearchServerless) error {
 		keys := sortedKeys(settings)
 		env := podEnvNames(spec)
 		for _, key := range keys {
-			if strings.HasPrefix(key, "serverless.node.") && !knownNodeSettings[key] {
+			if strings.HasPrefix(key, "serverless.node.") && !knownNodeSettings[key] && !(spec.EBS() && ebsNodeSettings[key]) {
 				return fmt.Errorf("%s: %s is not a node setting of this oss-node; put cluster settings in clusterSettings", role, key)
 			}
 			// A group's members sort together, from key+"." on; keys such as
@@ -265,7 +268,15 @@ func nodeSettings(instance *v1alpha2.OpenSearchServerless, role string) map[stri
 		"serverless.node.page_cache_dir":   tierDir(pool),
 		"serverless.node.page_cache_bytes": strconv.FormatInt(pageCacheBytes(pool), 10),
 	}
-	if pool.VolumeType() == v1alpha2.PageCachePersistent {
+	if spec.EBS() {
+		// The node refuses a page cache beside local copies: the local-copy
+		// disk takes its place.
+		delete(owned, "serverless.node.page_cache_dir")
+		delete(owned, "serverless.node.page_cache_bytes")
+		for k, v := range ebsNodeSettingsFor(spec) {
+			owned[k] = v
+		}
+	} else if pool.VolumeType() == v1alpha2.PageCachePersistent {
 		// The slot's disk outlives the Pod: the node saves its tier when it
 		// stops cleanly and loads it when the slot's next Pod starts.
 		owned["serverless.node.page_cache_keep"] = "true"
@@ -364,6 +375,11 @@ func sharedRevisionInputs(instance *v1alpha2.OpenSearchServerless, pinnedUIDs st
 	parts := []string{podTemplateVersion, spec.Image, pinnedUIDs, spec.Membership}
 	if spec.Membership == v1alpha2.MembershipKubernetes && instance.Status.Membership == spec.Membership {
 		parts = append(parts, "membership-persisted")
+	}
+	if ebsSettingsPersisted(instance) {
+		// Mode EBS's read-at-start settings are on the cluster: the Pods
+		// roll once onto them.
+		parts = append(parts, "ebs-persisted")
 	}
 	for i, key := range sortedKeys(spec.SecretSettings) {
 		ref := spec.SecretSettings[key]

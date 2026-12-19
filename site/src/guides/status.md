@@ -11,6 +11,8 @@ The instance's status says what the operator is doing and why it is waiting, so 
 | `Degraded` | some zone has fewer ready Pods than `minServing` | `BelowFloor`; `AtOrAboveFloor` when false |
 | `ClusterSettingsApplied` | `clusterSettings` are persisted | `Applied`, `NothingToApply`; when false: `WaitingForIngest`, `NoIngestPool`, `ApplyFailed` |
 
+| `StorageReady` | in storage mode EBS, `ebs` indices may be created | `Enabled`; when false: `PersistingSettings`, `RollingOntoEBS`, `WaitingForHealth`, `Evacuating`, `EvacuationBlocked` |
+
 `Ready` reflects the Pods only. A failing settings PUT shows in `ClusterSettingsApplied` and is retried every 30 s, while the Pods keep serving.
 
 ## Progressing reasons
@@ -30,6 +32,12 @@ The reason is the action and its cause (a wait names only its cause), and the me
 | `DeleteRemoveFinished` | removing a Pod that finished or failed |
 | `WaitingForPods` | every Pod exists; waiting for them to be ready |
 | `WaitingForVolumeExpansion` | a slot's claim was grown for a larger `pageCache.size`; its next Pod starts once the disk has grown |
+| `DeleteRolloutInPlace` | storage mode EBS: stopping a Pod to start its slot again at the new revision |
+| `EvacuateLeavingNode` | storage mode EBS: a leaving node is copying what it holds to the others |
+| `DeleteScaleDownEvacuated`, `DeleteScaleDownAbandoned` | storage mode EBS: removing a leaving node that evacuated, or that was annotated `abandon` |
+| `ReplaceDiskLost` | storage mode EBS: a slot's disk is lost; its Pod and claim go, and it starts on a new disk |
+| `WaitingForHealth` | storage mode EBS: the cluster is not green, so no node is taken away |
+| `WaitingForSchedule` | storage mode EBS: a Pod cannot be scheduled, as in a lost zone |
 
 ## When a Pod cannot start
 

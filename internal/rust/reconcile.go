@@ -39,6 +39,9 @@ type Reconciler struct {
 	client.Client
 	// Settings persists spec.clusterSettings; SetupWithManager defaults it.
 	Settings settingsClient
+	// Node drains nodes and reads health in storage mode EBS;
+	// SetupWithManager defaults it.
+	Node nodeClient
 	// memo is what passes remember per instance.
 	memo memo
 	// Direct reads around the cache: Secrets, so the operator needs get on
@@ -72,6 +75,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.Settings == nil {
 		r.Settings = HTTPSettings{}
+	}
+	if r.Node == nil {
+		r.Node = HTTPNode{}
 	}
 	if r.Recorder == nil {
 		r.Recorder = mgr.GetEventRecorderFor("oss-operator")
@@ -182,13 +188,18 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 	}
 	now := r.Now()
 	groups := Groups(instance, pods)
-	action := Plan(groups, revisions, now)
-	if action.Kind == ActionCreate || action.Kind == ActionDelete {
+	action, err := r.plan(ctx, instance, groups, revisions, now)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if action.Kind == ActionCreate || action.Kind == ActionDelete || action.Kind == ActionEvacuate || action.Kind == ActionReplaceDisk {
 		if pods, err = r.listPods(ctx, r.Direct, instance); err != nil {
 			return ctrl.Result{}, err
 		}
 		groups = Groups(instance, pods)
-		action = Plan(groups, revisions, now)
+		if action, err = r.plan(ctx, instance, groups, revisions, now); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	if action.Kind == ActionCreate && !readNow {
 		// A new Pod reads the pinned Secrets by name: unless this pass read
@@ -228,11 +239,31 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 		if err := r.collectClaims(ctx, instance, pods); err != nil {
 			return ctrl.Result{}, err
 		}
+		if instance.Spec.EBS() {
+			if err := r.collectLocalCopies(ctx, instance, pods); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+	}
+	r.storageCondition(instance)
+	if instance.Spec.EBS() {
+		handled, result, err := r.ebsAct(ctx, instance, pods, &action, admin)
+		if handled || err != nil {
+			r.recordStatus(instance, groups, revisions, action, now)
+			return result, err
+		}
 	}
 	logger := log.FromContext(ctx)
 	switch action.Kind {
 	case ActionCreate:
-		pod, result, err := r.podToCreate(ctx, instance, groups, action, revisions[action.Role])
+		var pod *corev1.Pod
+		var result ctrl.Result
+		var err error
+		if instance.Spec.EBS() {
+			pod, result, err = r.ebsPodToCreate(ctx, instance, action, revisions[action.Role])
+		} else {
+			pod, result, err = r.podToCreate(ctx, instance, groups, action, revisions[action.Role])
+		}
 		if pod == nil {
 			return result, err
 		}

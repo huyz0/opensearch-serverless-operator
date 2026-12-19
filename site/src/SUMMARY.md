@@ -29,6 +29,7 @@
   - [Listeners](guides/edge.md)
   - [Kubernetes membership](guides/membership.md)
   - [Plugins](guides/plugins.md)
+  - [Storage mode EBS](guides/ebs-mode.md)
   - [Capacity, limits and scaling](guides/capacity.md)
   - [Connect clients](guides/clients.md)
 
