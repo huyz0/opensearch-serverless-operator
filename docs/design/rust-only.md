@@ -403,13 +403,19 @@ controller checks for keys that are both a value and a group and for bad
 ### Controller follow-ups (slice 2 review)
 
 - Registered stock cluster settings (such as `search.max_buckets`) in
-  `nodeSettings` pass the API and the operator, and stop the node at boot.
-  Pin a table of the node's registered keys the way `node_settings.txt` pins
-  its node keys.
+  `nodeSettings` were thought to stop the node at boot. Checked against the
+  node: every key it registers is `serverless.*` or `index.*`, which the CRD
+  already refuses outside `serverless.node.`; a stock key such as
+  `search.max_buckets` is not registered, and the node logs it as ignored. No
+  table is needed while that holds.
 - A Pod stuck terminating (a lost node, a finalizer) held the rollout at
   `WaitingForDrain`. Fixed: see Failure handling.
-- One revision covers the whole instance, so a change to one pool rolls both.
-  A revision per pool would cut the churn.
+- One revision covered the whole instance, so a search-only change drained
+  every writer. Fixed: each pool has its own revision over the shared inputs
+  and its own file, resources and placement; `status.revision` is one hash of
+  both. Two reviews chose this over keeping one revision; ingest still rolls
+  first when a shared input changes. The new hash rolls every Pod once on
+  operator upgrade.
 - `$(POD_IP):9300` is malformed on IPv6 clusters.
 - An `InvalidSpec` pass left `Progressing` as it was. Fixed: `InvalidSpec` and
   `CredentialsUnavailable` set `Progressing` false with the same reason; the

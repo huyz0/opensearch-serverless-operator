@@ -1,6 +1,6 @@
 # Resources and placement
 
-Each pool sets its own resources, page cache and placement. All of these are in the instance's single revision, so changing any of them rolls every Pod of the instance, ingest first, not just that pool. Replica counts and `minReadySeconds` are not in it: changing them adds, removes or paces Pods without replacing the others.
+Each pool sets its own resources, page cache and placement. All of these are in that pool's revision, so changing one rolls only that pool's Pods. Replica counts and `minReadySeconds` are not in it: changing them adds, removes or paces Pods without replacing the others.
 
 ```yaml
 spec:

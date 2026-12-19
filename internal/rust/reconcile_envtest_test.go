@@ -252,7 +252,7 @@ func TestReconcileRollsANodeSettingChangeOnePodAtATime(t *testing.T) {
 		t.Fatal("revision did not change")
 	}
 	for _, p := range k.pods() {
-		if p.Labels[LabelRevision] != got.Status.Revision {
+		if p.Labels[LabelRevision] != got.Status.PoolStatus(p.Labels[LabelRole]).Revision {
 			t.Fatalf("Pod %s still at %s", p.Name, p.Labels[LabelRevision])
 		}
 	}
@@ -319,7 +319,7 @@ func TestReconcileRefusesAConfigMapItDidNotRender(t *testing.T) {
 	k := newCluster(t)
 	k.create(smallInstance())
 	k.reconcile()
-	name := ConfigMapName(k.instance(), v1alpha2.RoleIngest, k.instance().Status.Revision)
+	name := ConfigMapName(k.instance(), v1alpha2.RoleIngest, k.instance().Status.PoolStatus(v1alpha2.RoleIngest).Revision)
 	var cm corev1.ConfigMap
 	if err := k.c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: name}, &cm); err != nil {
 		t.Fatal(err)
@@ -663,7 +663,7 @@ func TestReconcileRollsOnceOntoKubernetesMembership(t *testing.T) {
 		t.Fatalf("roll settled %v at %s, want %s", settled, final, got.Status.Revision)
 	}
 	for _, p := range k.pods() {
-		if p.Labels[LabelRevision] != final {
+		if p.Labels[LabelRevision] != k.instance().Status.PoolStatus(p.Labels[LabelRole]).Revision {
 			t.Fatalf("Pod %s at %s after the roll", p.Name, p.Labels[LabelRevision])
 		}
 	}
@@ -718,9 +718,8 @@ func readyInstance(t *testing.T) *cluster {
 func TestReconcileRecreatesWhatSomeoneDeleted(t *testing.T) {
 	k := readyInstance(t)
 	ctx := context.Background()
-	revision := k.instance().Status.Revision
 	objects := []client.Object{
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: ConfigMapName(k.instance(), v1alpha2.RoleIngest, revision)}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: ConfigMapName(k.instance(), v1alpha2.RoleIngest, k.instance().Status.PoolStatus(v1alpha2.RoleIngest).Revision)}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "demo-search"}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "demo-transport"}},
 		&policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: PDBName(k.instance(), v1alpha2.RoleSearch, "zone-a")}},
@@ -772,7 +771,13 @@ func TestReconcileRecreatesWhatSomeoneDeleted(t *testing.T) {
 // the operator may restart, as a new Reconciler.
 func (k *cluster) roll(steps int, restartAt int, skip func(corev1.Pod) bool) {
 	k.t.Helper()
-	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["serverless.node.edge_threads"] = "6" })
+	k.rollWith(func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["serverless.node.edge_threads"] = "6" }, steps, restartAt, skip)
+}
+
+// rollWith is roll with a change of the caller's.
+func (k *cluster) rollWith(change func(*v1alpha2.OpenSearchServerless), steps int, restartAt int, skip func(corev1.Pod) bool) {
+	k.t.Helper()
+	k.edit(change)
 	for step := 0; step < steps; step++ {
 		if step == restartAt {
 			k.r = &Reconciler{Client: k.c, Direct: k.c, Settings: k.settings, Now: func() time.Time { return k.now }}
@@ -823,7 +828,7 @@ func TestReconcileRollsPastAPodLostWithItsNodeAcrossAnOperatorRestart(t *testing
 		t.Fatalf("rollout did not finish: %+v", c)
 	}
 	for _, p := range k.pods() {
-		if p.Labels[LabelRevision] != got.Status.Revision {
+		if p.Labels[LabelRevision] != got.Status.PoolStatus(p.Labels[LabelRole]).Revision {
 			t.Fatalf("Pod %s still at %s", p.Name, p.Labels[LabelRevision])
 		}
 	}
@@ -880,7 +885,7 @@ func TestReconcileRollsTheLiveZoneWhileAnotherHasNoNode(t *testing.T) {
 		t.Fatalf("Ready does not say why zone-a waits: %+v", c)
 	}
 	k.edit(func(i *v1alpha2.OpenSearchServerless) { i.Spec.NodeSettings["serverless.node.edge_threads"] = "6" })
-	revision := ""
+	var revisions *v1alpha2.OpenSearchServerlessStatus
 	for step := 0; step < 40; step++ {
 		k.reconcile()
 		noNode()
@@ -895,7 +900,7 @@ func TestReconcileRollsTheLiveZoneWhileAnotherHasNoNode(t *testing.T) {
 			}
 		}
 		k.now = k.now.Add(time.Minute)
-		revision = k.instance().Status.Revision
+		revisions = &k.instance().Status
 	}
 	created := map[string]bool{}
 	for _, p := range k.pods() {
@@ -923,7 +928,7 @@ func TestReconcileRollsTheLiveZoneWhileAnotherHasNoNode(t *testing.T) {
 		t.Fatalf("%d Pods in the dead zone, want its one replica", dead)
 	}
 	for _, p := range k.pods() {
-		if !deadZone(p) && p.Labels[LabelRevision] != revision {
+		if !deadZone(p) && p.Labels[LabelRevision] != revisions.PoolStatus(p.Labels[LabelRole]).Revision {
 			t.Fatalf("Pod %s in %s still at %s while zone-a's search nodes are down", p.Name, p.Labels[LabelZone], p.Labels[LabelRevision])
 		}
 	}
@@ -961,10 +966,9 @@ func TestReconcileForgetsAnInstanceRecreatedUnderItsName(t *testing.T) {
 func TestReconcileKeepsLabelsOtherToolsAdd(t *testing.T) {
 	k := readyInstance(t)
 	ctx := context.Background()
-	revision := k.instance().Status.Revision
 	objects := []client.Object{
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "demo-ingest"}},
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: ConfigMapName(k.instance(), v1alpha2.RoleIngest, revision)}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: ConfigMapName(k.instance(), v1alpha2.RoleIngest, k.instance().Status.PoolStatus(v1alpha2.RoleIngest).Revision)}},
 		&policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: PDBName(k.instance(), v1alpha2.RoleSearch, "zone-a")}},
 	}
 	versions := map[string]string{}
@@ -1055,5 +1059,60 @@ func TestReconcileRebindsAMembershipBindingPointedElsewhere(t *testing.T) {
 	}
 	if binding.RoleRef != want || binding.UID == oldUID || binding.UID == elsewhere.UID {
 		t.Fatalf("RoleBinding roleRef %v (uid %s) not rebound to %v", binding.RoleRef, binding.UID, want)
+	}
+}
+
+// A search-only change rolls the readers only: no writer drains, and the
+// ingest pool's ConfigMap stays while the search pool gets a new one.
+func TestReconcileRollsOnlyThePoolThatChanged(t *testing.T) {
+	k := readyInstance(t)
+	before := k.instance().Status
+	writers := map[string]bool{}
+	for _, p := range k.pods() {
+		if p.Labels[LabelRole] == v1alpha2.RoleIngest {
+			writers[p.Name] = true
+		}
+	}
+	k.rollWith(func(i *v1alpha2.OpenSearchServerless) {
+		i.Spec.Search.NodeSettings = v1alpha2.NodeSettings{"serverless.node.edge_threads": "6"}
+	}, 20, -1, nil)
+	got := k.instance()
+	if c := meta.FindStatusCondition(got.Status.Conditions, ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("rollout did not finish: %+v", c)
+	}
+	if got.Status.Ingest.Revision != before.Ingest.Revision || got.Status.Search.Revision == before.Search.Revision || got.Status.Revision == before.Revision {
+		t.Fatalf("revisions %s/%s/%s, were %s/%s/%s", got.Status.Revision, got.Status.Ingest.Revision, got.Status.Search.Revision,
+			before.Revision, before.Ingest.Revision, before.Search.Revision)
+	}
+	for _, p := range k.pods() {
+		role := p.Labels[LabelRole]
+		if role == v1alpha2.RoleIngest && !writers[p.Name] {
+			t.Fatalf("writer %s was replaced by a search-only change", p.Name)
+		}
+		if p.Labels[LabelRevision] != got.Status.PoolStatus(role).Revision {
+			t.Fatalf("Pod %s at %s, want its pool's %s", p.Name, p.Labels[LabelRevision], got.Status.PoolStatus(role).Revision)
+		}
+	}
+	// The old search file is collected; each pool keeps its current one.
+	var cms corev1.ConfigMapList
+	if err := k.c.List(context.Background(), &cms, client.InNamespace("default")); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{
+		ConfigMapName(got, v1alpha2.RoleIngest, got.Status.Ingest.Revision): true,
+		ConfigMapName(got, v1alpha2.RoleSearch, got.Status.Search.Revision): true,
+	}
+	rendered := 0
+	for _, cm := range cms.Items {
+		if _, ok := cm.Data["opensearch.yml"]; !ok {
+			continue
+		}
+		rendered++
+		if !want[cm.Name] {
+			t.Fatalf("ConfigMap %s kept after the roll; want only %v", cm.Name, want)
+		}
+	}
+	if rendered != 2 {
+		t.Fatalf("%d rendered ConfigMaps, want one per pool", rendered)
 	}
 }

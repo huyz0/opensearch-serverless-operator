@@ -207,7 +207,7 @@ func (g Group) pick(pods []*corev1.Pod, now time.Time, newest bool) *corev1.Pod 
 }
 
 // Plan chooses the next change. In order: fill any group below its replica
-// count; then roll groups to the current revision by surging one new Pod,
+// count; then roll groups to their pool's revision by surging one new Pod,
 // waiting for it to settle and removing the oldest outdated Pod; then remove
 // surplus Pods newest first. A Pod that is not serving goes before one that
 // is. A Pod is removed only while the group keeps minServing settled Pods
@@ -222,7 +222,7 @@ func (g Group) pick(pods []*corev1.Pod, now time.Time, newest bool) *corev1.Pod 
 // it waits, the group removes outdated Pods that serve nothing and keeps its
 // surge Pod. A cluster autoscaler marks a surge Pod Unschedulable until it
 // adds a node, so with one, rollouts run in several groups at once.
-func Plan(groups []Group, revision string, now time.Time) Action {
+func Plan(groups []Group, revisions Revisions, now time.Time) Action {
 	for _, g := range groups {
 		for _, pod := range g.Pods {
 			if pod.DeletionTimestamp == nil && (pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded) {
@@ -252,7 +252,7 @@ func Plan(groups []Group, revision string, now time.Time) Action {
 		var outdated []*corev1.Pod
 		var unsettled *corev1.Pod
 		for _, pod := range live {
-			if pod.Labels[LabelRevision] != revision {
+			if pod.Labels[LabelRevision] != revisions[g.Role] {
 				outdated = append(outdated, pod)
 			} else if unsettled == nil && !g.settled(pod, now) {
 				unsettled = pod

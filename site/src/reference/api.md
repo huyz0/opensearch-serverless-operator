@@ -88,9 +88,9 @@ Ports are 1024 to 65535; TCP ports must differ from each other and from 9200 and
 | Field | Notes |
 |---|---|
 | `observedGeneration` | The generation the status describes. |
-| `revision` | Hash of everything fixed when a Pod starts; Pods with another revision are rolled. |
-| `credentialsUID` | UID of the S3 credentials Secret the revision was computed from. |
-| `ingest`, `search` | `desired`, `ready`, `updated`, and the same per zone. |
+| `revision` | One hash of the pools' revisions: it changes when either pool's does. |
+| `credentialsUID` | UID of the S3 credentials Secret the revisions were computed from. |
+| `ingest`, `search` | `revision`, the pool's: the hash of everything fixed when one of its Pods starts, and Pods with another are rolled; `summary`, ready/desired as `kubectl get` prints it; `desired`, `ready`, `updated`, and the same per zone. |
 | `clusterSettings` | `generation` and `hash` last applied, and the owned `keys` (up to 512). |
 | `membership` | `kubernetes` once that provider's settings are persisted. |
 | `conditions` | `Ready`, `Progressing`, `Degraded`, `ClusterSettingsApplied`. See [Status and conditions](../guides/status.md). |

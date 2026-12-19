@@ -223,11 +223,11 @@ func TestNodePodShape(t *testing.T) {
 
 func TestRevisionChangesWithNodeConfigOnly(t *testing.T) {
 	a := testInstance()
-	base := Revision(a, "c1")
+	base := PoolRevisions(a, "c1").Combined()
 	b := testInstance()
 	b.Spec.Ingest.Zones[0].Replicas = 9
 	b.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"x.y": {Raw: []byte(`1`)}}
-	if Revision(b, "c1") != base {
+	if PoolRevisions(b, "c1").Combined() != base {
 		t.Errorf("replicas or cluster settings changed the revision")
 	}
 	seconds := int64(30)
@@ -237,17 +237,17 @@ func TestRevisionChangesWithNodeConfigOnly(t *testing.T) {
 		i.Spec.Search.Tolerations = []corev1.Toleration{{Key: "k", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &s}}
 		return i
 	}
-	if a, b := Revision(tolerate(), "c1"), Revision(tolerate(), "c1"); a != b {
+	if a, b := PoolRevisions(tolerate(), "c1").Combined(), PoolRevisions(tolerate(), "c1").Combined(); a != b {
 		t.Errorf("equal tolerations hash differently")
 	}
 	longer := tolerate()
 	*longer.Spec.Search.Tolerations[0].TolerationSeconds = 60
-	if Revision(longer, "c1") == Revision(tolerate(), "c1") {
+	if PoolRevisions(longer, "c1").Combined() == PoolRevisions(tolerate(), "c1").Combined() {
 		t.Errorf("tolerationSeconds is not part of the revision")
 	}
 	c := testInstance()
 	c.Spec.NodeSettings["serverless.node.edge_threads"] = "5"
-	if Revision(c, "c1") == base || Revision(a, "c2") == base {
+	if PoolRevisions(c, "c1").Combined() == base || PoolRevisions(a, "c2").Combined() == base {
 		t.Errorf("node settings or credentials did not change the revision")
 	}
 }
@@ -385,5 +385,32 @@ func TestAPodTemplateChangeRaisesTheTemplateVersion(t *testing.T) {
 	if podTemplateVersion != templatePinVersion || got != templatePin {
 		t.Fatalf("the Pod template is %s at %s, pinned %s at %s: if NodePod changed for every instance, raise podTemplateVersion; then pin both",
 			got, podTemplateVersion, templatePin, templatePinVersion)
+	}
+}
+
+func TestPoolRevisionsChangeOnlyWithTheirOwnPool(t *testing.T) {
+	base := PoolRevisions(testInstance(), "c1")
+	search := testInstance()
+	search.Spec.Search.NodeSettings = v1alpha2.NodeSettings{"serverless.node.edge_threads": "7"}
+	search.Spec.Search.Resources.Requests[corev1.ResourceCPU] = resource.MustParse("3")
+	got := PoolRevisions(search, "c1")
+	if got[v1alpha2.RoleIngest] != base[v1alpha2.RoleIngest] || got[v1alpha2.RoleSearch] == base[v1alpha2.RoleSearch] {
+		t.Errorf("a search-only change: %v, was %v", got, base)
+	}
+	ingest := testInstance()
+	ingest.Spec.Ingest.NodeSelector = map[string]string{"pool": "writers"}
+	got = PoolRevisions(ingest, "c1")
+	if got[v1alpha2.RoleIngest] == base[v1alpha2.RoleIngest] || got[v1alpha2.RoleSearch] != base[v1alpha2.RoleSearch] {
+		t.Errorf("an ingest-only change: %v, was %v", got, base)
+	}
+	image := testInstance()
+	image.Spec.Image = "registry.example/oss-node@sha256:" + strings.Repeat("b", 64)
+	for name, changed := range map[string]Revisions{"image": PoolRevisions(image, "c1"), "pins": PoolRevisions(testInstance(), "c2")} {
+		if changed[v1alpha2.RoleIngest] == base[v1alpha2.RoleIngest] || changed[v1alpha2.RoleSearch] == base[v1alpha2.RoleSearch] {
+			t.Errorf("%s did not change both pools: %v", name, changed)
+		}
+	}
+	if base.Combined() == got.Combined() {
+		t.Errorf("the combined revision did not follow a pool's")
 	}
 }

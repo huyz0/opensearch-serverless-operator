@@ -16,16 +16,16 @@ const crashMessageBytes = 300
 // more users can read than can read Pod logs.
 const nodeRefusalPrefix = "opensearch-serverless node:"
 
-// crashing describes the first unready Pod at the revision that cannot
+// crashing describes the first unready Pod at its pool's revision that cannot
 // start or keeps failing: one the scheduler found no node for, one whose
 // image or Secret the kubelet cannot get, or one whose node or plugin copy is
 // crash-looping (waiting to restart or just exited after a non-zero exit).
 // It returns "" when none is. Without this the instance would only report
 // that it waits for the Pod.
-func crashing(groups []Group, revision string) string {
+func crashing(groups []Group, revisions Revisions) string {
 	for _, g := range groups {
 		for _, pod := range g.live() {
-			if pod.Labels[LabelRevision] != revision {
+			if pod.Labels[LabelRevision] != revisions[g.Role] {
 				continue
 			}
 			if _, ready := readySince(pod); ready {
