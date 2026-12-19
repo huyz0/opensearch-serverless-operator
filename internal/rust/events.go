@@ -3,6 +3,7 @@ package rust
 import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/huyz0/opensearch-serverless-operator/api/v1alpha2"
 )
@@ -17,8 +18,7 @@ var noteworthy = map[string]map[string]string{
 		"CredentialsUnavailable": corev1.EventTypeWarning,
 	},
 	ConditionDegraded: {
-		"BelowFloor":     corev1.EventTypeWarning,
-		"AtOrAboveFloor": corev1.EventTypeNormal,
+		"BelowFloor": corev1.EventTypeWarning,
 	},
 	ConditionClusterSettings: {
 		"Applied":     corev1.EventTypeNormal,
@@ -27,8 +27,8 @@ var noteworthy = map[string]map[string]string{
 }
 
 // announce records an event for each noteworthy condition whose reason
-// changed in this pass. A Degraded condition seen for the first time at its
-// healthy reason is not news.
+// changed in this pass. BelowFloor is news only when the zone had been at its
+// floor: a new instance or zone starts below it while its Pods boot.
 func (r *Reconciler) announce(instance *v1alpha2.OpenSearchServerless, before *v1alpha2.OpenSearchServerlessStatus) {
 	for _, c := range instance.Status.Conditions {
 		eventType, ok := noteworthy[c.Type][c.Reason]
@@ -39,7 +39,7 @@ func (r *Reconciler) announce(instance *v1alpha2.OpenSearchServerless, before *v
 		if old != nil && old.Reason == c.Reason && old.Status == c.Status {
 			continue
 		}
-		if old == nil && eventType == corev1.EventTypeNormal && c.Type == ConditionDegraded {
+		if c.Type == ConditionDegraded && (old == nil || old.Status != metav1.ConditionFalse) {
 			continue
 		}
 		r.event(instance, eventType, c.Reason, c.Message)

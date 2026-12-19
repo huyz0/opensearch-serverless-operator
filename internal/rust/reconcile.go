@@ -98,7 +98,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 	before := instance.Status.DeepCopy()
 	result, err := r.reconcile(ctx, &instance)
 	instance.Status.ObservedGeneration = instance.Generation
-	r.announce(&instance, before)
 	if !statusEqual(before, &instance.Status) {
 		if serr := r.Status().Update(ctx, &instance); serr != nil {
 			if apierrors.IsConflict(serr) {
@@ -106,6 +105,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 			}
 			return ctrl.Result{}, serr
 		}
+		// Only a saved change is news: a pass whose status write failed
+		// sees the same change again.
+		r.announce(&instance, before)
 	}
 	return result, err
 }
@@ -213,7 +215,11 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha2.OpenSearc
 	case ActionDelete:
 		victim := action.Pod
 		uid := victim.UID
-		if err := r.Delete(ctx, victim, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+		err := r.Delete(ctx, victim, client.Preconditions{UID: &uid})
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{RequeueAfter: progressRequeue}, nil
+		}
+		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("delete Pod %s: %w", victim.Name, err)
 		}
 		logger.Info("deleted node Pod", "pod", victim.Name, "role", action.Role, "zone", action.Zone, "reason", action.Reason)

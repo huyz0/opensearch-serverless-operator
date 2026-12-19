@@ -42,7 +42,7 @@ A typical refusal is an edge whose buffers do not fit the memory pool; see [List
 
 ## Events
 
-The operator records an event on the instance for each Pod it creates or deletes (`CreatedPod`, `DeletedPod`, with the role, zone and cause), and when a condition reaches a state worth knowing: `Ready`, `InvalidSpec` and `CredentialsUnavailable` for `Ready`; `BelowFloor` and `AtOrAboveFloor` for `Degraded`; `Applied` and `ApplyFailed` for cluster settings. Problems are `Warning` events. An event is recorded only when the reason changes, so a settled instance, or one retrying the same failure, records nothing more.
+The operator records an event on the instance for each Pod it creates or deletes (`CreatedPod`, `DeletedPod`, with the role, zone and cause), and when a condition reaches a state worth knowing: `Ready`, `InvalidSpec` and `CredentialsUnavailable` for `Ready`; `BelowFloor` for `Degraded`, when a zone that had been at its floor drops below it (a new instance or zone starts below its floor while it boots, which is not news); `Applied` and `ApplyFailed` for cluster settings. Problems are `Warning` events. An event is recorded only when the reason changes, so a settled instance, or one retrying the same failure, records nothing more.
 
 ```bash
 kubectl -n oss-system describe oss demo

@@ -3,6 +3,7 @@
 package rust
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -52,8 +53,10 @@ func TestReconcileRecordsPodChangesAndReadiness(t *testing.T) {
 		k.reconcile()
 	}
 	got := drain(events)
-	if count(got, "Normal CreatedPod") != 3 {
-		t.Fatalf("events %q, want three CreatedPod", got)
+	// The first pass finds every zone below its floor; that is booting, not
+	// a fault, so no BelowFloor warning.
+	if count(got, "Normal CreatedPod") != 3 || len(got) != 3 {
+		t.Fatalf("events %q, want three CreatedPod and nothing else", got)
 	}
 	for _, e := range got {
 		if strings.HasPrefix(e, "Normal CreatedPod") && !strings.Contains(e, "demo-") {
@@ -64,13 +67,46 @@ func TestReconcileRecordsPodChangesAndReadiness(t *testing.T) {
 	k.reconcile()
 	k.reconcile()
 	got = drain(events)
-	if count(got, "Normal Ready") != 1 {
-		t.Fatalf("events %q, want one Ready", got)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "Normal Ready") {
+		t.Fatalf("events %q, want one Ready and nothing else", got)
 	}
 	// A settled instance records nothing more.
 	k.reconcile()
 	if got = drain(events); len(got) != 0 {
 		t.Fatalf("settled instance recorded %q", got)
+	}
+	// Losing a Pod's readiness drops the zone below its floor: a warning,
+	// once.
+	pod := k.pods()[0]
+	for _, p := range k.pods() {
+		if p.Labels[LabelRole] == v1alpha2.RoleIngest {
+			pod = p
+		}
+	}
+	pod.Status.Conditions = nil
+	if err := k.c.Status().Update(context.Background(), &pod); err != nil {
+		t.Fatal(err)
+	}
+	k.reconcile()
+	k.reconcile()
+	if got = drain(events); count(got, "Warning BelowFloor") != 1 {
+		t.Fatalf("events %q, want one BelowFloor warning", got)
+	}
+}
+
+func TestReconcileWarnsOnceAboutUnavailableCredentials(t *testing.T) {
+	k := newCluster(t)
+	events := k.recording()
+	i := smallInstance()
+	i.Spec.Store.S3.CredentialsSecretRef.Name = "missing"
+	k.create(i)
+	k.reconcile()
+	k.reconcile()
+	if got := drain(events); len(got) != 1 || !strings.HasPrefix(got[0], "Warning CredentialsUnavailable") {
+		t.Fatalf("events %q, want one CredentialsUnavailable warning", got)
+	}
+	if c := meta.FindStatusCondition(k.instance().Status.Conditions, ConditionProgressing); c == nil || c.Status != metav1.ConditionFalse || c.Reason != "CredentialsUnavailable" {
+		t.Fatalf("Progressing without credentials: %+v", c)
 	}
 }
 
@@ -115,7 +151,7 @@ func TestReconcileShowsReadyOfDesiredPerPool(t *testing.T) {
 	}
 	k.readyAll(k.now.Add(-time.Hour))
 	k.reconcile()
-	if s := k.instance().Status.Search; s.Summary != "2/2" {
-		t.Fatalf("search summary %q after ready", s.Summary)
+	if got := k.instance().Status; got.Search.Summary != "2/2" || got.Ingest.Summary != "1/1" {
+		t.Fatalf("summaries %q %q after ready", got.Ingest.Summary, got.Search.Summary)
 	}
 }
