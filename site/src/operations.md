@@ -4,7 +4,10 @@ Running an instance day to day means reading its status, knowing what the operat
 
 - [Status and conditions](guides/status.md): what each condition and reason means and where to look next.
 - [Failure handling](guides/failures.md): lost Pods, frozen nodes, lost zones and store outages, with the test that proves each.
-- [Upgrade, scale, rotate and delete](guides/day-two.md): the order for upgrades, scaling, Secret rotation and teardown.
+- [Upgrade, scale, rotate and delete](guides/day-two.md): the order for upgrades, rolling back, scaling, Secret rotation and teardown.
+- [Protect the data](guides/data-safety.md): the bucket is the only copy, and a deleted instance cannot be reattached to it.
+- [Monitoring and alerts](guides/monitoring.md): what to scrape and what to alert on.
+- [Troubleshooting](guides/troubleshooting.md): from a symptom to its cause and fix.
 
 ## Quick commands
 

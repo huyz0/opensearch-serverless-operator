@@ -44,8 +44,10 @@ So the operator only places Pods, renders their file, and decides when a Pod may
 
 ## Read next
 
+- [Writes, reads and the bucket](learn/data-path.md): what the nodes do with a write and a search
 - [Pools, zones and floors](learn/pools-and-zones.md)
 - [Revisions and rollouts](learn/rollouts.md)
 - [Probes, drain and Pod shape](learn/node-pods.md)
+- [Security model](learn/security-model.md)
 - The full design with its decisions and reviews: [Design: the Rust-only operator](reference/design.md)
 - Back to the [overview](introduction.md)
