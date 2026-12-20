@@ -1,8 +1,9 @@
 # Storage mode EBS
 
 Status: built behind `spec.storage.mode: EBS`. It needs a node image built from
-opensearch-serverless `feature/ebs-mode` until that branch merges; the default
-mode stays `S3`.
+opensearch-serverless `main`, where EBS mode merged on 2026-12-20; the default
+mode stays `S3`. The node side is documented on the server's doc site:
+[EBS mode](https://huyz0.github.io/opensearch-serverless/site/ebs/index.html).
 
 ## What the node needs
 

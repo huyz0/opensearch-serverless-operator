@@ -1,6 +1,6 @@
 # Storage mode EBS
 
-In storage mode EBS every node keeps a disk of its own, kept across restarts and rolls under the same node name, so the instance can serve `ebs` indices: indices whose acknowledged writes and segments live on node disks, copied across zones, instead of in the bucket. Hybrid indices, whose bucket keeps every write, stay the default and are still served. The mode needs a node image built with the node's EBS mode (today the `feature/ebs-mode` branch of opensearch-serverless), nodes in at least three zones, and a StorageClass that makes each disk in its Pod's zone.
+In storage mode EBS every node keeps a disk of its own, kept across restarts and rolls under the same node name, so the instance can serve `ebs` indices: indices whose acknowledged writes and segments live on node disks, copied across zones, instead of in the bucket. Hybrid indices, whose bucket keeps every write, stay the default and are still served. The mode needs a node image built from opensearch-serverless `main` (EBS mode merged there on 2026-12-20), nodes in at least three zones, and a StorageClass that makes each disk in its Pod's zone. How the node side works, what each setting does and what is not built yet are on the server's doc site: [EBS mode at a glance](https://huyz0.github.io/opensearch-serverless/site/ebs/index.html), [design](https://huyz0.github.io/opensearch-serverless/site/ebs/design.html), [settings](https://huyz0.github.io/opensearch-serverless/site/ebs/settings.html) and [failures and limits](https://huyz0.github.io/opensearch-serverless/site/ebs/failures.html).
 
 ## Turn it on
 
@@ -24,7 +24,7 @@ What happens:
 
 1. Each Pod runs in a slot named `<instance>-<role>-<zone hash>-<n>`, which is also its `node.name`, with a PersistentVolumeClaim `<slot>-local-copies` mounted at `/var/lib/serverless/local-copies`.
 2. Once an ingest Pod is ready, the operator persists the mode's cluster settings (the `zone` awareness attribute, holder copies, the quorum log and its replica's size, a 15 s stop drain and a 5 minute `node_left` grace) and the Pods roll once, in place, onto them.
-3. When every Pod runs Ready at the new revision, it persists `serverless.storage.ebs.enabled: true`, and the `StorageReady` condition turns True. Create an `ebs` index then with `index.serverless.storage.mode: ebs`; for about a minute after the nodes start, the create may be refused with "has not read the members yet", so retry it ([node docs](https://github.com/huyz0/opensearch-serverless/blob/feature/ebs-mode/docs/how-to/ebs-mode.md)).
+3. When every Pod runs Ready at the new revision, it persists `serverless.storage.ebs.enabled: true`, and the `StorageReady` condition turns True. Create an `ebs` index then with `index.serverless.storage.mode: ebs`; for about a minute after the nodes start, the create may be refused with "has not read the members yet", so retry it ([Run EBS mode](https://huyz0.github.io/opensearch-serverless/site/ebs/guide.html)).
 
 The mode can change from S3 to EBS on a running instance, never back: an `ebs` index's only copies are on the disks. `storageClassName` and `quorumLogSize` cannot change; `size` can grow where the class allows expansion. `pageCache` is refused in mode EBS: the node refuses a page cache beside local copies, and the local-copy disk serves reads instead.
 

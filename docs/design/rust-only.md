@@ -30,7 +30,7 @@ The Rust node already does much of this work itself, and does it natively:
 | Extensions | native (C ABI), WASM and gRPC plugin tiers, `serverless.node.plugins_dir` |
 | Page cache | `serverless.node.page_cache_dir` and `_bytes`, plus heap and spill settings |
 | Metrics | `GET /_prometheus/metrics` |
-| Zone awareness | `node.attr.zone` (on feature/ebs-mode; not yet on main) |
+| Zone awareness | `OSS_NODE_ATTR_ZONE` (the node ignores `node.attr.zone` in its settings file) |
 
 ## Decision: a lean v1alpha2 API and controller, then delete v1alpha1
 
@@ -370,9 +370,9 @@ back as a Rust-shaped feature when a measurement shows it is needed.
    and then 429. The script now names each run's Secrets apart, and the
    configure guide says to rotate by a new Secret name.
 
-The operator always passes `node.attr.zone`. Today's main node logs that it
-ignores the key and starts. It takes effect when feature/ebs-mode merges zone
-awareness into opensearch-serverless main.
+The operator always passes `node.attr.zone`, and in mode EBS also
+`OSS_NODE_ATTR_ZONE`. The node reads its zone only from that variable; it logs
+that it ignores `node.attr.zone` and starts.
 
 ### API review (slice 1)
 
