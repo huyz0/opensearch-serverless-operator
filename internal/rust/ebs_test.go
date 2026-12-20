@@ -464,12 +464,15 @@ func TestEBSPodKeepsItsDiskAndNeverEvacuatesOnStop(t *testing.T) {
 	if !mounted || claim != SlotClaimName(i, "search", "c", 1, v1alpha2.LocalCopiesVolumeName) {
 		t.Fatalf("mounted %v claim %q", mounted, claim)
 	}
-	zoned := false
-	for _, e := range c.Env {
-		zoned = zoned || (e.Name == envNodeZone && e.Value == "c")
+	// The node reads its zone from node.attr.zone, as podArgs passes it;
+	// no legacy variable, which the node would only warn about.
+	if !strings.Contains(strings.Join(c.Args, " "), "-Enode.attr.zone=c") {
+		t.Fatalf("the node is not told its zone: args %v", c.Args)
 	}
-	if !zoned {
-		t.Fatal("the node is not told its zone the way the EBS branch reads it")
+	for _, e := range c.Env {
+		if strings.HasPrefix(e.Name, "OSS_NODE_ATTR_") {
+			t.Fatalf("legacy zone variable %s set", e.Name)
+		}
 	}
 	if !strings.Contains(strings.Join(c.Args, " "), "-Eserverless.node.local_copy_bytes=") {
 		t.Fatalf("args %v", c.Args)

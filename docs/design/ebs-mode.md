@@ -17,9 +17,8 @@ every write, stay the default and are still served. From the operator it needs:
   `serverless.node.local_copy_bytes` as its budget;
 - a stable node id: holdings records and quorum-log incarnations are keyed by
   `node.name`;
-- a zone, and nodes in at least three zones; this node reads it only from env
-  `OSS_NODE_ATTR_ZONE` and ignores `node.attr.zone` (its settings registry lacks the
-  key), so the operator sets the env from the Pod's zone label;
+- a zone, and nodes in at least three zones; the node reads stock's `node.attr.zone`,
+  which the operator passes with `-E` from the Pod's zone label;
 - cluster settings read at start (`cluster.routing.allocation.awareness.attributes`,
   `serverless.copies.holder.enabled`, `serverless.wal.node_log.quorum.replica.enabled`,
   `serverless.wal.node_log.quorum.enabled`, `serverless.wal.node_log.quorum.replica.max_bytes`),
