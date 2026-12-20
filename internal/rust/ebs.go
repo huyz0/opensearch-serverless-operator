@@ -154,7 +154,7 @@ func validateEBS(instance *v1alpha2.OpenSearchServerless) error {
 	if len(zones) < 3 {
 		return fmt.Errorf("storage.mode EBS spreads copies and quorum log peers across zones and needs nodes in at least 3 zones; the pools name %d", len(zones))
 	}
-	if err := validateHolders(spec); err != nil {
+	if err := validateHolders(instance); err != nil {
 		return err
 	}
 	for _, key := range ebsFixedSettings {
@@ -166,39 +166,69 @@ func validateEBS(instance *v1alpha2.OpenSearchServerless) error {
 }
 
 // validateHolders checks that the search pool can hold every commit's
-// copies. Only search nodes hold copies of other nodes' commits; a commit
-// needs serverless.copies.min copies, the writer's own included, across
-// serverless.copies.min_zones zones (at most the copies), and a writer may
-// share a zone with a holder. With fewer search zones or Pods, writes are
-// refused and an evacuation waits until more come back.
-func validateHolders(spec *v1alpha2.OpenSearchServerlessSpec) error {
-	copies := clusterInt(spec, "serverless.copies.min", 2)
-	zonesNeeded := min(clusterInt(spec, "serverless.copies.min_zones", 2), copies)
-	zones, pods := 0, int64(0)
-	if spec.Search != nil {
-		for _, z := range spec.Search.Zones {
-			if z.Replicas > 0 {
-				zones++
-				pods += int64(z.Replicas)
+// copies. Only search nodes hold copies of other nodes' commits. A commit of
+// an ebs index needs serverless.copies.min copies (never fewer than 2) across
+// serverless.copies.min_zones zones (at most the copies). A writer's own copy
+// counts, but an evacuation asks for all of them from search nodes, so the
+// pool needs that many Pods across that many zones; with fewer, writes are
+// refused and an evacuation waits until more come back. An index's own
+// index.serverless.copies.min is not seen here.
+//
+// A running instance whose search pool is already short is not stalled by
+// this check, which came after it: its spec passes while the pool does not
+// shrink below what the status counts.
+func validateHolders(instance *v1alpha2.OpenSearchServerless) error {
+	spec := &instance.Spec
+	copies := max(clusterCount(spec, "serverless.copies.min", 2), ebsMinCopies)
+	zonesNeeded := min(clusterCount(spec, "serverless.copies.min_zones", 2), copies)
+	zones, pods := searchHolders(spec)
+	if zones >= zonesNeeded && pods >= copies {
+		return nil
+	}
+	if had := instance.Status.Search; had != nil {
+		hadZones, hadPods := 0, 0
+		for _, z := range had.Zones {
+			if z.Desired > 0 {
+				hadZones++
+				hadPods += int(z.Desired)
 			}
 		}
+		if hadZones > 0 && (hadZones < zonesNeeded || hadPods < copies) && zones >= hadZones && pods >= hadPods {
+			return nil
+		}
 	}
-	if int64(zones) < zonesNeeded || pods < copies-1 {
-		return fmt.Errorf("storage.mode EBS: only search nodes hold copies, and a commit needs %d copies in %d zones, the writer's own included; the search pool has %d Pods in %d zones, so it needs Pods in at least %d zones and at least %d Pods", copies, zonesNeeded, pods, zones, zonesNeeded, copies-1)
-	}
-	return nil
+	return fmt.Errorf("storage.mode EBS: only search nodes hold copies, and a commit needs %d copies in %d zones, all on search nodes while a node evacuates; the search pool has %d Pods in %d zones, so it needs Pods in at least %d zones and at least %d Pods", copies, zonesNeeded, pods, zones, zonesNeeded, copies)
 }
 
-// clusterInt is an integer cluster setting of the spec, written as a number
-// or a string, else def.
-func clusterInt(spec *v1alpha2.OpenSearchServerlessSpec, key string, def int64) int64 {
+// searchHolders counts the search pool's zones with Pods, and its Pods.
+func searchHolders(spec *v1alpha2.OpenSearchServerlessSpec) (zones, pods int) {
+	if spec.Search == nil {
+		return 0, 0
+	}
+	for _, z := range spec.Search.Zones {
+		if z.Replicas > 0 {
+			zones++
+			pods += int(z.Replicas)
+		}
+	}
+	return zones, pods
+}
+
+// ebsMinCopies is the fewest copies the node lets an ebs index's commit
+// have, whatever serverless.copies.min says.
+const ebsMinCopies = 2
+
+// clusterCount is a copy-count cluster setting of the spec, written as a
+// number or a string, else def. The node refuses a value outside 1 to 8 and
+// keeps the one in force, so such a value counts as def here.
+func clusterCount(spec *v1alpha2.OpenSearchServerlessSpec, key string, def int) int {
 	raw, ok := spec.ClusterSettings[key]
 	if !ok {
 		return def
 	}
 	text := strings.Trim(strings.TrimSpace(string(raw.Raw)), `"`)
-	n, err := strconv.ParseInt(text, 10, 64)
-	if err != nil || n < 1 {
+	n, err := strconv.Atoi(text)
+	if err != nil || n < 1 || n > 8 {
 		return def
 	}
 	return n
