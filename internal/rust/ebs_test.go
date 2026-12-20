@@ -316,6 +316,40 @@ func TestEBSValidation(t *testing.T) {
 			i.Spec.Search.Zones = []v1alpha2.Zone{{Name: "b", Replicas: 2}}
 			return "at least 3 zones"
 		},
+		"search in one zone": func(i *v1alpha2.OpenSearchServerless) string {
+			i.Spec.Ingest.Zones = append(i.Spec.Ingest.Zones, v1alpha2.Zone{Name: "c", Replicas: 1})
+			i.Spec.Search.Zones[1].Replicas = 0
+			return "only search nodes hold copies"
+		},
+		"no search pool": func(i *v1alpha2.OpenSearchServerless) string {
+			i.Spec.Ingest.Zones = append(i.Spec.Ingest.Zones, v1alpha2.Zone{Name: "c", Replicas: 1})
+			i.Spec.Search = nil
+			return "the search pool has 0 Pods in 0 zones"
+		},
+		"more copies than search Pods": func(i *v1alpha2.OpenSearchServerless) string {
+			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"serverless.copies.min": {Raw: []byte(`"6"`)}}
+			return "at least 6 Pods"
+		},
+		"as many copies as search Pods plus a writer": func(i *v1alpha2.OpenSearchServerless) string {
+			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"serverless.copies.min": {Raw: []byte("5")}}
+			return "at least 5 Pods"
+		},
+		"one copy still needs two": func(i *v1alpha2.OpenSearchServerless) string {
+			i.Spec.Ingest.Zones = append(i.Spec.Ingest.Zones, v1alpha2.Zone{Name: "c", Replicas: 1})
+			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"serverless.copies.min": {Raw: []byte("1")}}
+			i.Spec.Search.Zones = []v1alpha2.Zone{{Name: "b", Replicas: 1}}
+			return "needs 2 copies"
+		},
+		"a shrink of a pool already short": func(i *v1alpha2.OpenSearchServerless) string {
+			i.Spec.Ingest.Zones = append(i.Spec.Ingest.Zones, v1alpha2.Zone{Name: "c", Replicas: 1})
+			i.Spec.Search.Zones = []v1alpha2.Zone{{Name: "b", Replicas: 1}}
+			i.Status.Search = &v1alpha2.PoolStatus{Zones: []v1alpha2.ZoneStatus{{Name: "b", Desired: 2}}}
+			return "the search pool has 1 Pods in 1 zones"
+		},
+		"more zones than search zones": func(i *v1alpha2.OpenSearchServerless) string {
+			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"serverless.copies.min": {Raw: []byte("3")}, "serverless.copies.min_zones": {Raw: []byte("3")}}
+			return "in at least 3 zones"
+		},
 		"a fixed setting": func(i *v1alpha2.OpenSearchServerless) string {
 			i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"serverless.copies.holder.enabled": {Raw: []byte("false")}}
 			return "follows storage.mode EBS"
@@ -342,6 +376,29 @@ func TestEBSValidation(t *testing.T) {
 				t.Fatalf("got %v, want %q", err, want)
 			}
 		})
+	}
+}
+
+func TestEBSAllowsCopiesTheSearchPoolCanHold(t *testing.T) {
+	i := ebsInstance()
+	i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"serverless.copies.min": {Raw: []byte("3")}}
+	if err := Validate(i); err != nil {
+		t.Fatalf("3 copies in 2 zones on 4 search Pods in 2 zones: %v", err)
+	}
+}
+
+func TestEBSKeepsReconcilingARunningPoolAlreadyShortOfHolders(t *testing.T) {
+	i := ebsInstance()
+	i.Spec.Ingest.Zones = append(i.Spec.Ingest.Zones, v1alpha2.Zone{Name: "c", Replicas: 1})
+	i.Spec.Search.Zones = []v1alpha2.Zone{{Name: "b", Replicas: 2}}
+	i.Status.Search = &v1alpha2.PoolStatus{Zones: []v1alpha2.ZoneStatus{{Name: "b", Desired: 2}, {Name: "c", Desired: 0}}}
+	if err := Validate(i); err != nil {
+		t.Fatalf("a pool already short that does not shrink: %v", err)
+	}
+	i = ebsInstance()
+	i.Spec.ClusterSettings = map[string]apiextensionsv1.JSON{"serverless.copies.min": {Raw: []byte("9")}}
+	if err := Validate(i); err != nil {
+		t.Fatalf("a count the node refuses keeps the default: %v", err)
 	}
 }
 
