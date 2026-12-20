@@ -62,8 +62,6 @@ const (
 	// nodeLeftDelay is the repair's grace after a node's lease lapses. A
 	// roll restarts one node in place, which must come back within it.
 	nodeLeftDelay = "5m"
-	// envNodeZone is the node's zone variable.
-	envNodeZone = "OSS_NODE_ATTR_ZONE"
 )
 
 //go:embed ebs_node_settings.txt
@@ -267,9 +265,6 @@ func withLocalCopies(instance *v1alpha2.OpenSearchServerless, pod *corev1.Pod, s
 	c := &pod.Spec.Containers[0]
 	c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: v1alpha2.LocalCopiesVolumeName, MountPath: localCopiesDir})
 	c.Args = append(c.Args, "-Eserverless.node.local_copy_bytes="+strconv.FormatInt(localCopyBytes(instance, capacity), 10))
-	// The node's EBS branch reads its zone only from this bootstrap
-	// variable; it ignores node.attr.zone, which podArgs passes too.
-	c.Env = append(c.Env, corev1.EnvVar{Name: envNodeZone, Value: pod.Labels[LabelZone]})
 	c.Lifecycle = nil
 	onRoot := corev1.FSGroupChangeOnRootMismatch
 	pod.Spec.SecurityContext.FSGroupChangePolicy = &onRoot

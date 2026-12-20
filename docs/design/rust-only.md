@@ -30,7 +30,7 @@ The Rust node already does much of this work itself, and does it natively:
 | Extensions | native (C ABI), WASM and gRPC plugin tiers, `serverless.node.plugins_dir` |
 | Page cache | `serverless.node.page_cache_dir` and `_bytes`, plus heap and spill settings |
 | Metrics | `GET /_prometheus/metrics` |
-| Zone awareness | `OSS_NODE_ATTR_ZONE` (the node ignores `node.attr.zone` in its settings file) |
+| Zone awareness | `node.attr.zone` (read since opensearch-serverless PR 2104; `OSS_NODE_ATTR_ZONE` is a deprecated fallback) |
 
 ## Decision: a lean v1alpha2 API and controller, then delete v1alpha1
 
@@ -370,9 +370,9 @@ back as a Rust-shaped feature when a measurement shows it is needed.
    and then 429. The script now names each run's Secrets apart, and the
    configure guide says to rotate by a new Secret name.
 
-The operator always passes `node.attr.zone`, and in mode EBS also
-`OSS_NODE_ATTR_ZONE`. The node reads its zone only from that variable; it logs
-that it ignores `node.attr.zone` and starts.
+The operator always passes `node.attr.zone` with `-E`, and the node reads its
+zone from it. It sets no `OSS_NODE_ATTR_ZONE`, which the node would only warn
+about as deprecated.
 
 ### API review (slice 1)
 
