@@ -207,10 +207,12 @@ func PlanEBS(instance *v1alpha2.OpenSearchServerless, groups []Group, revisions 
 // replaceLost picks a wanted slot whose disk is lost while no other Pod is
 // starting, so disks are replaced one slot at a time and never while a
 // replaced slot's new Pod starts. Pods of other lost slots, Pods stuck
-// unready past stuckAfter, and Pods the scheduler found no node for do not
-// hold it: two disks lost at once are replaced in turn, and a Pod that
-// cannot run holds no copies the replacement could take. When a lost disk
-// waits, the Pod it waits on is returned.
+// unready past stuckAfter, and Pods the scheduler has found no node for
+// since unplacedAfter do not hold it: two disks lost at once are replaced in
+// turn, and a Pod that cannot run, as in a zone whose nodes are cordoned,
+// does not hold a disk already gone for the full stuckAfter. A Pod waiting
+// shorter, as for a node an autoscaler brings up, still holds it. When a
+// lost disk waits, the Pod it waits on is returned.
 func replaceLost(instance *v1alpha2.OpenSearchServerless, groups []Group, now time.Time, lost map[string]bool, inSlot func(Group, int) *corev1.Pod) (Action, *corev1.Pod) {
 	if len(lost) == 0 {
 		return Action{}, nil
@@ -223,7 +225,7 @@ func replaceLost(instance *v1alpha2.OpenSearchServerless, groups []Group, now ti
 			}
 		}
 	}
-	if pod := starting(groups, now, func(p *corev1.Pod) bool { return lostPods[p] || unschedulable(p) }); pod != nil {
+	if pod := starting(groups, now, func(p *corev1.Pod) bool { return lostPods[p] || unschedulableFor(p, now) >= unplacedAfter }); pod != nil {
 		return Action{}, pod
 	}
 	for _, g := range groups {
@@ -234,6 +236,20 @@ func replaceLost(instance *v1alpha2.OpenSearchServerless, groups []Group, now ti
 		}
 	}
 	return Action{}, nil
+}
+
+// unplacedAfter is how long a Pod may wait for a node before it no longer
+// holds a lost disk's replacement: past the few minutes an autoscaler takes
+// to bring a node up.
+const unplacedAfter = 5 * time.Minute
+
+// unschedulableFor is how long the scheduler has found no node for the Pod,
+// or 0.
+func unschedulableFor(pod *corev1.Pod, now time.Time) time.Duration {
+	if c := unscheduledBecause(pod); c != nil {
+		return now.Sub(c.LastTransitionTime.Time)
+	}
+	return 0
 }
 
 // stuckAfter is how long a Pod may stay unready before it counts as stuck

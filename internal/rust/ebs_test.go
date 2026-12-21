@@ -279,12 +279,16 @@ func TestEBSReplacesALostDiskWhileAnotherPodCannotBeScheduled(t *testing.T) {
 	// Another Pod has no node to run on: it holds no copies and is not
 	// starting, so it does not hold the replacement of a disk already gone.
 	stranded := ebsPod(i, "ingest", "a", 0, "new", -1)
-	stranded.CreationTimestamp = metav1.NewTime(now.Add(-2 * time.Minute))
+	stranded.CreationTimestamp = metav1.NewTime(now.Add(-6 * time.Minute))
 	stranded.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable,
-		LastTransitionTime: metav1.NewTime(now.Add(-2 * time.Minute))}}
+		LastTransitionTime: metav1.NewTime(now.Add(-6 * time.Minute))}}
 	pods := replace(replace(ebsFleet(i, "new"), a.Name, a), stranded.Name, stranded)
 	lost := map[string]bool{SlotClaimName(i, "search", "b", 1, v1alpha2.LocalCopiesVolumeName): true}
 	expect(t, planEBS(i, lost, pods...), ActionReplaceDisk, "Lost", a.Name)
+	// One waiting a short while, as for a node an autoscaler brings up,
+	// still holds it.
+	stranded.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-time.Minute))
+	expect(t, planEBS(i, lost, pods...), ActionWait, "WaitingToReplaceLostDisk", stranded.Name)
 	// A Pod scheduled and starting still holds it, and the status names it.
 	stranded.Status.Conditions = nil
 	got := planEBS(i, lost, pods...)
@@ -305,14 +309,20 @@ func TestEBSMovesPodsFromBeforeTheModeOneAtATime(t *testing.T) {
 	// takes no new quorum log epochs, so a zone left with none holds the
 	// writes that need a peer there.
 	got := planEBS(i, nil, pods...)
-	if got.Kind != ActionCreate || got.Slot != 0 {
+	if got.Kind != ActionCreate || got.Reason != "BeforeLeaving" || got.Slot != 0 {
 		t.Fatalf("got %+v, want a slot started before the first Pod leaves", got)
 	}
-	started := ebsPod(i, got.Role, got.Zone, 0, "new", 2)
-	pods = append(pods, started)
+	role, zone := got.Role, got.Zone
+	pods = append(pods, ebsPod(i, role, zone, 0, "new", 2))
 	got = planEBS(i, nil, pods...)
-	if got.Kind != ActionEvacuate || got.Zone != started.Labels[LabelZone] || got.Role != started.Labels[LabelRole] {
-		t.Fatalf("got %+v, want a Pod of %s/%s evacuated once its slot serves", got, started.Labels[LabelRole], started.Labels[LabelZone])
+	if got.Kind != ActionEvacuate || got.Zone != zone || got.Role != role {
+		t.Fatalf("got %+v, want a Pod of %s/%s evacuated once its slot serves", got, role, zone)
+	}
+	// Once it is gone, the zone's other old Pod waits for the next slot.
+	pods = replace(pods, got.Pod.Name, nil)
+	got = planEBS(i, nil, pods...)
+	if got.Kind != ActionCreate || got.Reason != "BeforeLeaving" || got.Role != role || got.Zone != zone || got.Slot != 1 {
+		t.Fatalf("got %+v, want %s/%s slot 1 started before its second old Pod leaves", got, role, zone)
 	}
 }
 
@@ -328,7 +338,7 @@ func TestEBSStartsASlotBeforeTheOnlyNodeOfAZoneLeaves(t *testing.T) {
 	old.Name = "gen-" + old.Name
 	pods := replace(ebsFleet(i, "new"), SlotName(i, "search", "c", 0), old)
 	got := planEBS(i, nil, pods...)
-	if got.Kind != ActionCreate || got.Role != "search" || got.Zone != "c" || got.Slot != 0 {
+	if got.Kind != ActionCreate || got.Reason != "BeforeLeaving" || got.Role != "search" || got.Zone != "c" || got.Slot != 0 {
 		t.Fatalf("got %+v, want search c slot 0 started before its zone's only node leaves", got)
 	}
 }
