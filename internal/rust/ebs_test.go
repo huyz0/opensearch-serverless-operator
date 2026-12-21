@@ -272,6 +272,25 @@ func TestEBSReplacesTwoDisksLostAtOnceInTurn(t *testing.T) {
 	}
 }
 
+func TestEBSReplacesALostDiskWhileAnotherPodCannotBeScheduled(t *testing.T) {
+	i := ebsInstance()
+	a := ebsPod(i, "search", "b", 1, "new", -1)
+	a.CreationTimestamp = metav1.NewTime(now.Add(-time.Minute))
+	// Another Pod has no node to run on: it holds no copies and is not
+	// starting, so it does not hold the replacement of a disk already gone.
+	stranded := ebsPod(i, "ingest", "a", 0, "new", -1)
+	stranded.CreationTimestamp = metav1.NewTime(now.Add(-2 * time.Minute))
+	stranded.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable,
+		LastTransitionTime: metav1.NewTime(now.Add(-2 * time.Minute))}}
+	pods := replace(replace(ebsFleet(i, "new"), a.Name, a), stranded.Name, stranded)
+	lost := map[string]bool{SlotClaimName(i, "search", "b", 1, v1alpha2.LocalCopiesVolumeName): true}
+	expect(t, planEBS(i, lost, pods...), ActionReplaceDisk, "Lost", a.Name)
+	// A Pod scheduled and starting still holds it, and the status names it.
+	stranded.Status.Conditions = nil
+	got := planEBS(i, lost, pods...)
+	expect(t, got, ActionWait, "WaitingToReplaceLostDisk", stranded.Name)
+}
+
 func TestEBSMovesPodsFromBeforeTheModeOneAtATime(t *testing.T) {
 	i := ebsInstance()
 	var pods []*corev1.Pod

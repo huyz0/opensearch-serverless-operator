@@ -25,6 +25,7 @@ The reason is the action and its cause (a wait names only its cause), and the me
 | `CreateBelowReplicas` | a zone has fewer Pods than `replicas`; creating one |
 | `CreateRolloutSurge` | creating a new-revision Pod before retiring an old one |
 | `WaitingForPodToSettle` | the surge Pod is not yet Ready for `minReadySeconds` |
+| `WaitingToReplaceLostDisk` | EBS mode: a slot's disk is lost and its replacement waits for the named Pod to finish starting (one disruption at a time) |
 | `DeleteRolloutRetire` | retiring an old-revision Pod; its drain starts |
 | `WaitingForDrain` | a removed Pod is still draining |
 | `WaitingForFloor` | removing a Pod would take the zone below `minServing` |

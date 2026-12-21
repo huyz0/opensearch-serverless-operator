@@ -123,7 +123,8 @@ func PlanEBS(instance *v1alpha2.OpenSearchServerless, groups []Group, revisions 
 			}
 		}
 	}
-	if a, ok := replaceLost(instance, groups, now, lost, inSlot); ok {
+	a, heldBy := replaceLost(instance, groups, now, lost, inSlot)
+	if a.Kind == ActionReplaceDisk {
 		return a
 	}
 	for _, g := range groups {
@@ -135,6 +136,9 @@ func PlanEBS(instance *v1alpha2.OpenSearchServerless, groups []Group, revisions 
 				return act(ActionDelete, g, pod, reasonRollNotReady)
 			}
 		}
+	}
+	if heldBy != nil {
+		return Action{Kind: ActionWait, Role: heldBy.Labels[LabelRole], Zone: podZone(heldBy), Pod: heldBy, Slot: noSlot, Reason: "WaitingToReplaceLostDisk"}
 	}
 	for _, g := range groups {
 		for _, pod := range g.live() {
@@ -184,12 +188,14 @@ func PlanEBS(instance *v1alpha2.OpenSearchServerless, groups []Group, revisions 
 
 // replaceLost picks a wanted slot whose disk is lost while no other Pod is
 // starting, so disks are replaced one slot at a time and never while a
-// replaced slot's new Pod starts. Pods of other lost slots, and Pods stuck
-// unready past stuckAfter, do not hold it: two disks lost at once are
-// replaced in turn.
-func replaceLost(instance *v1alpha2.OpenSearchServerless, groups []Group, now time.Time, lost map[string]bool, inSlot func(Group, int) *corev1.Pod) (Action, bool) {
+// replaced slot's new Pod starts. Pods of other lost slots, Pods stuck
+// unready past stuckAfter, and Pods the scheduler found no node for do not
+// hold it: two disks lost at once are replaced in turn, and a Pod that
+// cannot run holds no copies the replacement could take. When a lost disk
+// waits, the Pod it waits on is returned.
+func replaceLost(instance *v1alpha2.OpenSearchServerless, groups []Group, now time.Time, lost map[string]bool, inSlot func(Group, int) *corev1.Pod) (Action, *corev1.Pod) {
 	if len(lost) == 0 {
-		return Action{}, false
+		return Action{}, nil
 	}
 	lostPods := map[*corev1.Pod]bool{}
 	for _, g := range groups {
@@ -199,17 +205,17 @@ func replaceLost(instance *v1alpha2.OpenSearchServerless, groups []Group, now ti
 			}
 		}
 	}
-	if !othersQuiet(groups, now, func(p *corev1.Pod) bool { return lostPods[p] }) {
-		return Action{}, false
+	if pod := starting(groups, now, func(p *corev1.Pod) bool { return lostPods[p] || unschedulable(p) }); pod != nil {
+		return Action{}, pod
 	}
 	for _, g := range groups {
 		for s := 0; s < int(g.Spec.Replicas); s++ {
 			if lost[SlotClaimName(instance, g.Role, g.Zone, s, v1alpha2.LocalCopiesVolumeName)] {
-				return Action{Kind: ActionReplaceDisk, Role: g.Role, Zone: g.Zone, Pod: inSlot(g, s), Slot: s, Reason: "Lost"}, true
+				return Action{Kind: ActionReplaceDisk, Role: g.Role, Zone: g.Zone, Pod: inSlot(g, s), Slot: s, Reason: "Lost"}, nil
 			}
 		}
 	}
-	return Action{}, false
+	return Action{}, nil
 }
 
 // stuckAfter is how long a Pod may stay unready before it counts as stuck
@@ -234,12 +240,18 @@ func notReadyFor(pod *corev1.Pod, now time.Time) time.Duration {
 // othersQuiet is whether no live Pod but those skip names is starting: not yet
 // settled, and not stuck unready past stuckAfter.
 func othersQuiet(groups []Group, now time.Time, skip func(*corev1.Pod) bool) bool {
+	return starting(groups, now, skip) == nil
+}
+
+// starting is the first live Pod, other than those skip names, that is not
+// yet settled and not stuck unready past stuckAfter, or nil.
+func starting(groups []Group, now time.Time, skip func(*corev1.Pod) bool) *corev1.Pod {
 	for _, g := range groups {
 		for _, pod := range g.live() {
 			if !skip(pod) && !g.settled(pod, now) && notReadyFor(pod, now) < stuckAfter {
-				return false
+				return pod
 			}
 		}
 	}
-	return true
+	return nil
 }
