@@ -23,6 +23,7 @@ The reason is the action and its cause (a wait names only its cause), and the me
 | Reason | Meaning |
 |---|---|
 | `CreateBelowReplicas` | a zone has fewer Pods than `replicas`; creating one |
+| `CreateBeforeLeaving` | EBS mode: a slot starts before a leaving node is evacuated, because its zone would otherwise serve fewer than `replicas` (a drained node takes no new quorum log epochs) |
 | `CreateRolloutSurge` | creating a new-revision Pod before retiring an old one |
 | `WaitingForPodToSettle` | the surge Pod is not yet Ready for `minReadySeconds` |
 | `WaitingToReplaceLostDisk` | EBS mode: a slot's disk is lost and its replacement waits for the named Pod to finish starting (one disruption at a time) |

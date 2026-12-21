@@ -299,11 +299,37 @@ func TestEBSMovesPodsFromBeforeTheModeOneAtATime(t *testing.T) {
 		p.Name = "gen-" + p.Name
 		pods = append(pods, p)
 	}
-	// Pods without a slot are not wanted: each is evacuated and removed,
-	// and only then is its slot started.
+	// Pods without a slot are not wanted: each is evacuated and removed one
+	// at a time, and a slot is started first whenever the leaving Pod's
+	// zone would otherwise serve fewer than its replicas: a drained node
+	// takes no new quorum log epochs, so a zone left with none holds the
+	// writes that need a peer there.
 	got := planEBS(i, nil, pods...)
-	if got.Kind != ActionEvacuate {
-		t.Fatalf("got %+v", got)
+	if got.Kind != ActionCreate || got.Slot != 0 {
+		t.Fatalf("got %+v, want a slot started before the first Pod leaves", got)
+	}
+	started := ebsPod(i, got.Role, got.Zone, 0, "new", 2)
+	pods = append(pods, started)
+	got = planEBS(i, nil, pods...)
+	if got.Kind != ActionEvacuate || got.Zone != started.Labels[LabelZone] || got.Role != started.Labels[LabelRole] {
+		t.Fatalf("got %+v, want a Pod of %s/%s evacuated once its slot serves", got, started.Labels[LabelRole], started.Labels[LabelZone])
+	}
+}
+
+func TestEBSStartsASlotBeforeTheOnlyNodeOfAZoneLeaves(t *testing.T) {
+	i := ebsInstance()
+	for _, role := range i.Spec.Roles() {
+		for z := range i.Spec.Pool(role).Zones {
+			i.Spec.Pool(role).Zones[z].Replicas, i.Spec.Pool(role).Zones[z].MinServing = 1, 0
+		}
+	}
+	old := ebsPod(i, "search", "c", 0, "old", 2)
+	delete(old.Labels, LabelSlot)
+	old.Name = "gen-" + old.Name
+	pods := replace(ebsFleet(i, "new"), SlotName(i, "search", "c", 0), old)
+	got := planEBS(i, nil, pods...)
+	if got.Kind != ActionCreate || got.Role != "search" || got.Zone != "c" || got.Slot != 0 {
+		t.Fatalf("got %+v, want search c slot 0 started before its zone's only node leaves", got)
 	}
 }
 

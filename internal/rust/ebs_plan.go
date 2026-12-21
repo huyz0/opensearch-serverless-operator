@@ -51,7 +51,8 @@ const (
 // scale-in undone, is rolled like an outdated one: its restart ends the
 // node's drain. lost marks the claims whose disks are lost. Pods that
 // predate the mode (no slot) count toward their zone's replicas and are
-// evacuated and removed one at a time, each making room for a slot.
+// evacuated and removed one at a time; a slot starts first whenever the
+// zone would otherwise serve fewer than its replicas.
 func PlanEBS(instance *v1alpha2.OpenSearchServerless, groups []Group, revisions Revisions, now time.Time, lost map[string]bool) Action {
 	slot := func(g Group, pod *corev1.Pod) int { return heldSlot(instance, g.Role, g.Zone, pod) }
 	wanted := func(g Group, pod *corev1.Pod) bool {
@@ -181,6 +182,23 @@ func PlanEBS(instance *v1alpha2.OpenSearchServerless, groups []Group, revisions 
 		}
 	}
 	if leaving != nil {
+		// A drained node takes no new quorum log epochs, so a zone left
+		// below its replicas, as with the only node of a zone predating
+		// the mode, would hold the writes that need a peer there: its slot
+		// starts first.
+		serving := 0
+		for _, pod := range from.live() {
+			if pod != leaving && (wanted(from, pod) || slot(from, pod) == noSlot) {
+				serving++
+			}
+		}
+		if int32(serving) < from.Spec.Replicas {
+			for s := 0; s < int(from.Spec.Replicas); s++ {
+				if inSlot(from, s) == nil {
+					return Action{Kind: ActionCreate, Role: from.Role, Zone: from.Zone, Slot: s, Reason: "BeforeLeaving"}
+				}
+			}
+		}
 		return act(ActionEvacuate, from, leaving, "LeavingNode")
 	}
 	return Action{Kind: ActionNone}
